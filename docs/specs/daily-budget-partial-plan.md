@@ -1,7 +1,8 @@
 ---
 feature: daily-budget-partial-plan
 intent: INT-011
-status: approved
+status: done
+docs: docs/user-guide/label-structure.md
 revision: 2 (phase 2 threat model: D3, D7, D8 changed and D9 to D13 added)
 date: 2026-11-26
 approved: 2026-11-26 (revision 2, the user, phase 2 gate; revision 1 approved the same day at the phase 1 gate)

@@ -26,6 +26,7 @@ The budget is an in-memory counter on the agent's clock (ADR-0021). A restart gi
 - One new table and one function in a migration; the agent needs no new library.
 - At 500 calls the plan gets about 19 calls an hour (roughly 9 mails an hour), so a full day's plan work is about 225 mails.
 - Provider cost rises by up to 2.5 times; a provider-side spending limit stays an operations control of the user.
+- The pace is a soft limit: it looks only at the calls of `plan`, not at what new mail used. The floor of 50 calls for new mail is hard. In a simulation of the phase 6 challenge no new mail was refused at 170 mails a day, 34 at 250 and 91 at 340; a refused mail is filed under "Other" with a "needs attention" alert and is not judged again later. Changing this would change D10 and is a choice of the user.
 - Accepted risk AR-A: a mail flood can use the whole budget so the plan does not progress; bounded by the budget and shown on the screen.
 - Accepted risk AR-B: about 2.5 times more trimmed mail text goes to the same processor for the same purpose; recorded in the processing register.
 
