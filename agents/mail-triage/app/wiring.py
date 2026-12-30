@@ -31,6 +31,7 @@ from app.adapters.telegram_outbox import TelegramOutbox
 from app.adapters.tip_anthropic import AnthropicTips
 from app.adapters.token_store import TokenCipher, TokenDecryptError, TokenStore
 from app.adapters.urgency_anthropic import AnthropicUrgency
+from app.core.budget_pace import BUDGET_RESERVE
 from app.core.managed import ManagedSet
 from app.db import repos
 from app.db.engine import make_engine
@@ -62,7 +63,7 @@ from app.db.pg_web_notice import PgWebNotice
 from app.db.purge import SYSTEM_CLOCK
 from app.runner import FailureNotice, Runner
 from app.usecases.approval_notice import ApprovalNotice, PlanNoticeActions
-from app.usecases.catchup import BUDGET_RESERVE, CatchUp
+from app.usecases.catchup import CatchUp
 from app.usecases.code_alert import CodeAlert
 from app.usecases.deliver_alerts import AlertDelivery
 from app.usecases.dispatch import CommandRouter

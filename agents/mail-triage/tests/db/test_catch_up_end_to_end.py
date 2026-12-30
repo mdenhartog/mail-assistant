@@ -19,9 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from app.adapters.gmail_read import FetchedMail
 from app.adapters.gmail_resort import GmailResort
+from app.core.budget_pace import BUDGET_RESERVE
 from app.core.managed import ManagedLabel, ManagedSet
 from app.settings import load_settings
-from app.usecases.catchup import BACKLOG_ALERT_LIMIT, BUDGET_RESERVE
+from app.usecases.catchup import BACKLOG_ALERT_LIMIT
 from app.wiring import build_runner
 from tests.fakes.fake_gmail import FakeGmail as GmailDouble
 from tests.test_settings import VALID
