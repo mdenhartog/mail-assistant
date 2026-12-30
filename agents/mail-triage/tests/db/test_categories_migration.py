@@ -46,6 +46,7 @@ LABEL_BOUNDARY_TABLES = {  # 0030
     "label_restore_request",
 }
 MODEL_BUDGET_TABLES = {"model_budget_ledger"}  # 0032
+NOTICE_TABLES = {"notice_day"}  # 0033
 ALL_TABLES = (
     LIST_TABLES
     | PLAN_TABLES
@@ -55,6 +56,7 @@ ALL_TABLES = (
     | RESORT_REQUEST_TABLES
     | LABEL_BOUNDARY_TABLES
     | MODEL_BUDGET_TABLES
+    | NOTICE_TABLES
 )
 
 
