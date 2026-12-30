@@ -232,3 +232,9 @@ GRANT INSERT (label_wait_minutes, label_protection_days, label_retention_days) O
     TO web_settings_runtime;
 GRANT UPDATE (label_wait_minutes, label_protection_days, label_retention_days) ON settings.schedule
     TO web_settings_runtime;
+
+-- The daily model budget (INT-011, U-daily-budget-partial-plan-02, ADR-0062). The agent reads the count and spends
+-- through the function alone: no runtime role can write a row, so a count cannot be lowered. The api has no right here.
+GRANT SELECT ON categories.model_budget_ledger TO mail_triage_runtime;
+GRANT EXECUTE ON FUNCTION categories.spend_model_calls(text, text, integer, integer, integer) TO mail_triage_runtime;
+GRANT EXECUTE ON FUNCTION categories.utc_now() TO mail_triage_runtime;

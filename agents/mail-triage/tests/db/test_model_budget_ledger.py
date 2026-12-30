@@ -213,26 +213,24 @@ async def test_given_the_schema_when_compared_with_the_models_then_the_ledger_is
     assert [difference for difference in found if "model_budget" in str(difference)] == []
 
 
-def test_given_the_migration_when_downgraded_and_upgraded_then_the_objects_go_and_come_back(migrated_url: str) -> None:
-    config = alembic_config(migrated_url)
+async def test_given_the_migration_when_downgraded_and_upgraded_then_the_objects_go_and_come_back(
+    cat_url: str, cat_owner: asyncpg.Connection
+) -> None:
+    config = alembic_config(cat_url)
 
-    async def objects() -> tuple[bool, bool, bool]:
-        connection = await connect_as(migrated_url, None)
-        try:
-            row = await connection.fetchrow(
-                "select to_regclass('categories.model_budget_ledger') is not null, "
-                "to_regproc('categories.spend_model_calls') is not null, to_regproc('categories.utc_now') is not null"
-            )
-            await connection.fetchval("select categories.purge_expired()")  # the purge works on both sides
-        finally:
-            await connection.close()
+    async def objects() -> tuple[bool, ...]:
+        await cat_owner.fetchval("select categories.purge_expired()")  # the purge works on both sides
+        row = await cat_owner.fetchrow(
+            "select to_regclass('categories.model_budget_ledger') is not null, "
+            "to_regproc('categories.spend_model_calls') is not null, to_regproc('categories.utc_now') is not null"
+        )
         assert row is not None
-        return bool(row[0]), bool(row[1]), bool(row[2])
+        return tuple(row)
 
-    command.downgrade(config, "0030")
-    assert asyncio.run(objects()) == (False, False, False)
-    command.upgrade(config, "head")
-    assert asyncio.run(objects()) == (True, True, True)
+    await asyncio.to_thread(command.downgrade, config, "0030")  # env.py runs its own loop
+    assert await objects() == (False, False, False)
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await objects() == (True, True, True)
 
 
 async def test_given_a_transaction_that_reads_an_old_snapshot_when_it_spends_then_it_is_refused(
