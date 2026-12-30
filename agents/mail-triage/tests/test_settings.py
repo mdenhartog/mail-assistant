@@ -6,7 +6,9 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
+from app.core.budget_pace import BUDGET_RESERVE
 from app.settings import Settings, SettingsError, load_settings
 
 APP_DIR = Path(__file__).resolve().parent.parent / "app"
@@ -35,7 +37,8 @@ def test_given_all_required_values_when_settings_load_then_they_are_typed_with_s
     assert settings.model_small == "model-small-test"
     assert settings.model_large == "model-large-test"
     assert settings.poll_interval_seconds == 60  # spec C1
-    assert settings.daily_model_budget == 200  # spec C1 / AC-26
+    assert settings.daily_model_budget == 500  # INT-011 AC 1
+    assert BUDGET_RESERVE == 50  # INT-011 AC 1
     assert settings.alerts_per_hour == 5  # spec AC-26
     assert settings.google_client_id == VALID["GOOGLE_CLIENT_ID"]
     assert settings.google_client_secret.get_secret_value() == VALID["GOOGLE_CLIENT_SECRET"]
@@ -137,3 +140,34 @@ def test_given_an_archive_label_variable_when_the_agent_settings_load_then_it_is
 
     assert not hasattr(settings, "archive_label")
     assert "archive_label" not in type(settings).model_fields
+
+
+# U-daily-budget-partial-plan-01: the budget leaves room for the reserve and one mail, and has a ceiling (SAC-18).
+@pytest.mark.parametrize("budget", [52, 1000])
+def test_given_a_budget_on_its_bound_when_settings_load_then_it_is_accepted(budget: int) -> None:
+    assert load_settings({**VALID, "DAILY_MODEL_BUDGET": str(budget)}).daily_model_budget == budget
+
+
+@pytest.mark.parametrize("budget", ["51", "1001"])
+def test_given_a_budget_outside_its_bound_when_settings_load_then_startup_names_only_the_field(budget: str) -> None:
+    with pytest.raises(SettingsError) as error:
+        load_settings({**VALID, "DAILY_MODEL_BUDGET": budget})
+
+    assert "DAILY_MODEL_BUDGET" in str(error.value)
+    assert budget not in str(error.value)
+
+
+def test_given_the_compose_default_when_it_goes_through_the_settings_then_the_budget_is_500() -> None:
+    compose = yaml.safe_load((APP_DIR.parent / "compose.yaml").read_text(encoding="utf-8"))
+    raw = compose["services"]["mail-triage"]["environment"]["DAILY_MODEL_BUDGET"]
+    default = re.fullmatch(r"\$\{MAIL_TRIAGE_DAILY_MODEL_BUDGET:-(\d+)\}", raw)
+
+    assert default is not None
+    assert load_settings({**VALID, "DAILY_MODEL_BUDGET": default.group(1)}).daily_model_budget == 500
+
+
+def test_given_the_readme_when_read_then_the_settings_table_names_the_default_and_the_bound() -> None:
+    lines = (APP_DIR.parent / "README.md").read_text(encoding="utf-8").splitlines()
+    row = next((line for line in lines if line.startswith("| `DAILY_MODEL_BUDGET` |")), "")
+
+    assert all(number in row for number in ("500", "52", "1000"))
