@@ -9,12 +9,12 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from app.adapters.judge_anthropic import DailyBudget, ModelUnavailable
+from app.adapters.judge_anthropic import ModelUnavailable
 from app.adapters.tip_anthropic import AnthropicTips, TipAnswer, TipItem, TipNotMade, parse_tip
+from tests.fakes.memory_budget import MemoryBudget
 
 KEY = "sk-ant-test-0123456789"
 SMALL = "small-model-id"
-TODAY = "2026-11-22"
 RESERVE = 50
 ITEMS = (TipItem("shop.example", "Your order"), TipItem("bank.example", "Statement"))
 
@@ -37,7 +37,7 @@ class Scripted:
         return dict(json.loads(self.requests[index].content))
 
 
-def make(model: Scripted, *, budget: DailyBudget | None = None) -> AnthropicTips:
+def make(model: Scripted, *, budget: MemoryBudget | None = None) -> AnthropicTips:
     async def no_sleep(seconds: float) -> None:
         del seconds
 
@@ -45,8 +45,7 @@ def make(model: Scripted, *, budget: DailyBudget | None = None) -> AnthropicTips
         client=httpx.AsyncClient(transport=httpx.MockTransport(model)),
         api_key=SecretStr(KEY),
         model=SMALL,
-        budget=budget or DailyBudget(limit=200, today=lambda: TODAY),
-        reserve=RESERVE,
+        budget=budget or MemoryBudget(200, floor=RESERVE),
         sleep=no_sleep,
     )
 
@@ -102,24 +101,24 @@ async def test_given_many_items_when_sent_then_the_input_is_capped() -> None:
 
 
 async def test_given_a_call_when_made_then_it_spends_one_from_the_budget() -> None:
-    budget = DailyBudget(limit=60, today=lambda: TODAY)
+    budget = MemoryBudget(60, floor=RESERVE)
     model = Scripted(reply({"tip": "x", "sender": None}))
 
     await make(model, budget=budget).tip("Shopping", "d", ITEMS)
 
-    assert budget.remaining() == 59
+    assert budget.left == 59
 
 
 @pytest.mark.parametrize("limit", [RESERVE, RESERVE - 10])
 async def test_given_only_the_reserve_left_when_asked_then_no_call_is_made(limit: int) -> None:
-    budget = DailyBudget(limit=limit, today=lambda: TODAY)
+    budget = MemoryBudget(limit, floor=RESERVE)
     model = Scripted(reply({"tip": "x", "sender": None}))
 
     result = await make(model, budget=budget).tip("Shopping", "d", ITEMS)
 
     assert result == TipNotMade("budget")
     assert model.requests == []
-    assert budget.remaining() == limit
+    assert budget.left == limit
 
 
 @pytest.mark.parametrize(
