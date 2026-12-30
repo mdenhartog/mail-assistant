@@ -186,3 +186,10 @@ def test_given_any_series_when_the_next_part_starts_then_every_condition_holds(
 def test_given_a_smaller_cap_of_the_plan_when_it_is_reached_then_the_series_ends() -> None:
     assert decide(replace(SERIES, checked=299, cap=300), NEXT_DAY) == START
     assert decide(replace(SERIES, checked=300, cap=300), NEXT_DAY) == ENDED
+
+
+@pytest.mark.parametrize("reason", [PauseReason.BUDGET, PauseReason.PACE])
+def test_given_a_build_stopped_by_budget_or_pace_when_the_next_day_starts_then_the_next_part_starts(
+    reason: PauseReason,
+) -> None:
+    assert decide(replace(SERIES, paused_by=reason), NEXT_DAY) == START
