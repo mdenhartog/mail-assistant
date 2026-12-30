@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.core.resort_plan import PlanState
+from app.core.resort_series import PauseReason
 from tests.resort_apply_support import FINANCE, OTHER_ID, TRAVEL, ApplyRig, item
 
 if TYPE_CHECKING:
@@ -146,3 +147,25 @@ async def test_move_back_stops_while_web_sign_in_is_locked() -> None:
 
     assert rig.labels_of(a) == {"INBOX", "Travel"}
     assert rig.telegram.texts == []
+
+
+async def test_given_a_move_back_when_it_runs_then_the_series_of_the_plan_ends_also_while_the_web_is_locked() -> None:
+    rig = ApplyRig()
+    *_, plan = await _applied(rig)
+    rig.store.request_move_back(plan)
+    rig.lock.locked = True
+
+    await rig.move_back().run_once()  # the lock stops the restore, never the end of the series
+
+    assert rig.store.ended == [(plan, PauseReason.ENDED)]
+    assert rig.store.restores == []
+
+
+async def test_given_a_move_back_of_a_plan_that_is_not_applied_when_it_runs_then_no_series_ends() -> None:
+    rig = ApplyRig()
+    plan = rig.store.add_plan([])
+    rig.store.request_move_back(plan)
+
+    await rig.move_back().run_once()
+
+    assert rig.store.ended == []

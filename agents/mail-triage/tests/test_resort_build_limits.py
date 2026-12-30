@@ -121,3 +121,48 @@ async def test_a_plan_that_is_scheduled_or_applying_is_left_alone_when_the_list_
 
         assert (await rig.build.run_once()).status is BuildStatus.IDLE
         assert [p.state for p in rig.store.plans] == [state]  # not replaced, no new plan
+
+
+async def test_given_a_done_part_with_more_mail_when_the_list_changes_then_the_series_ends_and_no_plan_starts() -> None:
+    rig = Rig()
+    rig.request()
+    rig.gmail.add_mail(("INBOX",), subject="a")
+    await rig.build.run_once()
+    rig.store.plans[-1] = replace(rig.store.plan(), state=PlanState.APPLIED, more_mail=True)
+
+    assert (await rig.build.run_once()).status is BuildStatus.IDLE
+    assert not rig.store.plan().series_ended  # the list is the same: the series goes on
+
+    rig.store.save_list()
+    assert (await rig.build.run_once()).status is BuildStatus.IDLE
+
+    assert (rig.store.plan().series_ended, len(rig.store.plans)) == (True, 1)
+
+
+async def test_given_a_done_series_when_the_list_changes_then_it_is_not_marked_as_stopped() -> None:
+    rig = Rig()
+    rig.request()
+    rig.gmail.add_mail(("INBOX",), subject="a")
+    await rig.build.run_once()
+    rig.store.plans[-1] = replace(rig.store.plan(), state=PlanState.APPLIED)
+    rig.store.save_list()
+
+    await rig.build.run_once()
+
+    assert not rig.store.plan().series_ended
+
+
+async def test_given_the_series_ends_while_a_mail_is_judged_when_the_answer_comes_then_it_is_not_written() -> None:
+    rig = Rig()
+    rig.request()
+    for n in range(3):
+        rig.gmail.add_mail(("INBOX",), subject=f"s{n}")
+
+    def stop() -> None:
+        rig.store.plans[-1] = replace(rig.store.plan(), series_ended=True)
+
+    rig.judge.on_judge = stop
+
+    assert (await rig.build.run_once()).status is BuildStatus.CANCELLED
+    assert (await rig.build.run_once()).status is BuildStatus.IDLE
+    assert (rig.judge.calls, rig.store.plan().checked) == (1, 0)

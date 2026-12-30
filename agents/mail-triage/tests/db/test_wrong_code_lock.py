@@ -44,7 +44,7 @@ class Rig:
 
     def __init__(self, engine: AsyncEngine) -> None:
         sessions: async_sessionmaker[AsyncSession] = async_sessionmaker(engine, expire_on_commit=False)
-        self.lock = PgWebLock(sessions)
+        self.lock = PgWebLock(sessions, "mb1")
         self.chat = SpyChat()
         self.alert = CodeAlert(PgSecurityEvents(sessions), self.lock, self.chat)
 
