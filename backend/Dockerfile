@@ -15,7 +15,7 @@ COPY backend/pyproject.toml backend/uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
 COPY backend/app ./app
 
-FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72 AS runtime
+FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7 AS runtime
 # python:slim-bookworm is Debian and may carry a system /usr/share/zoneinfo, which zoneinfo reads before the `tzdata` wheel.
 # PYTHONTZPATH points at a directory that does not exist, so the pinned wheel (uv.lock, ADR-0028) is the only source.
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONTZPATH=/nonexistent-zoneinfo PATH="/srv/backend/.venv/bin:$PATH"

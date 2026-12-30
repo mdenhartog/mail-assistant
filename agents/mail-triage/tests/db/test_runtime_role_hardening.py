@@ -6,9 +6,7 @@ evidence that the clear password never reaches the server.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import uuid
 from typing import TYPE_CHECKING
 
 import asyncpg
@@ -20,7 +18,7 @@ from testcontainers.community.postgres import PostgresContainer
 from app.db.migrate import RUNTIME_ROLE, WEB_ROLE, RuntimeRoleNotSafe, migrate_database
 from app.settings import MigrateSettings
 from app.wiring import EXIT_MIGRATION_FAILED, migrate
-from tests.db.conftest import IMAGE
+from tests.db.conftest import IMAGE, temporary_database
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -42,26 +40,9 @@ def logging_server() -> Iterator[PostgresContainer]:
 
 
 @pytest.fixture
-def owner_url(logging_server: PostgresContainer) -> str:
-    name = f"t_{uuid.uuid4().hex[:10]}"
-    host, port = logging_server.get_container_host_ip(), int(logging_server.get_exposed_port(5432))
-
-    async def create() -> None:
-        connection = await asyncpg.connect(
-            host=host,
-            port=port,
-            user=logging_server.username,
-            password=logging_server.password,
-            database=logging_server.dbname,
-        )
-        try:
-            await connection.execute(f'CREATE DATABASE "{name}"')
-        finally:
-            await connection.close()
-
-    asyncio.run(create())
-    user, secret = logging_server.username, logging_server.password
-    return f"postgresql+asyncpg://{user}:{secret}@{host}:{port}/{name}?ssl=disable"
+def owner_url(logging_server: PostgresContainer) -> Iterator[str]:
+    with temporary_database(logging_server) as url:
+        yield f"{url}?ssl=disable"
 
 
 @pytest.fixture
