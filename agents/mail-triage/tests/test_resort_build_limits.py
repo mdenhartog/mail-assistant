@@ -32,7 +32,7 @@ async def test_the_newest_5000_are_in_the_plan_and_the_rest_is_not_looked_at() -
     assert rig.store.estimates[plan.plan_id] == SCOPE_MAILS
 
 
-async def test_zero_budget_never_uses_the_reserve_and_the_build_continues_the_next_day() -> None:
+async def test_a_build_that_runs_out_of_budget_never_uses_the_reserve_and_keeps_what_it_checked() -> None:
     rig = Rig(daily_total=RESERVE + 6)  # room for three mails above the reserve
     rig.request()
     for n in range(5):
@@ -41,22 +41,14 @@ async def test_zero_budget_never_uses_the_reserve_and_the_build_continues_the_ne
 
     first = await rig.build.run_once()
 
-    assert first.status is BuildStatus.PAUSED
-    assert rig.store.plan().state is PlanState.BUILDING
+    assert first.status is BuildStatus.READY
     assert rig.store.plan().checked == 3
     assert rig.ledger.available() == 0
     assert rig.ledger.spend_reserve(RESERVE)  # the whole reserve is still there
     again = await rig.build.run_once()
-    assert again.status is BuildStatus.PAUSED
-    assert rig.store.plan().checked == 3
-    assert rig.telegram.texts == []
-
-    rig.clock.advance(timedelta(days=1))
-    done = await rig.build.run_once()
-
-    assert done.status is BuildStatus.READY
-    assert rig.store.plan().checked == 5
-    assert len(rig.store.items_of(rig.store.plan())) == 5  # no mail judged twice, none skipped
+    assert again.status is BuildStatus.IDLE
+    assert rig.judge.calls == 3
+    assert len(rig.telegram.texts) == 1
 
 
 async def test_a_list_change_builds_no_plan_even_when_the_debounce_time_has_passed() -> None:
@@ -72,12 +64,12 @@ async def test_a_list_change_builds_no_plan_even_when_the_debounce_time_has_pass
 
 
 async def test_a_newer_list_cancels_the_build_without_half_written_items() -> None:
-    rig = Rig(daily_total=RESERVE + 4)
+    rig = Rig(per_run=2)
     rig.request()
     for n in range(4):
         rig.gmail.add_mail(("INBOX", rig.finance_label), subject=f"s{n}")
     rig.judge.answer = TRAVEL
-    await rig.build.run_once()  # two mails judged, then the budget is gone
+    await rig.build.run_once()  # two mails judged, then the slice of the run ends
     assert rig.store.plan().state is PlanState.BUILDING
     assert rig.store.plan().auto_items == 2  # the default threshold of 50 sends them to the auto plan
     old = rig.store.plan()

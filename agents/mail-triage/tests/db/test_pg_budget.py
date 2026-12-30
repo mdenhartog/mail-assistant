@@ -138,26 +138,30 @@ async def test_given_a_low_budget_when_old_mail_and_new_mail_spend_then_new_mail
 
 # Criteria 5 and 8: the hour and the day are the database's, whatever the clock of the agent says.
 @pytest.mark.parametrize(
-    ("moment", "share"),
+    ("moment", "share", "more_later"),
     [
-        (datetime(2026, 12, 1, 0, 30, tzinfo=UTC), 0),
-        (datetime(2026, 12, 1, 1, 0, tzinfo=UTC), 18),
-        (datetime(2026, 12, 1, 23, 55, tzinfo=UTC), 431),
+        (datetime(2026, 12, 1, 0, 30, tzinfo=UTC), 0, True),
+        (datetime(2026, 12, 1, 1, 0, tzinfo=UTC), 18, True),
+        (datetime(2026, 12, 1, 23, 55, tzinfo=UTC), 431, False),
     ],
 )
 async def test_given_an_hour_of_the_database_when_the_plan_spends_then_it_stops_at_its_share(
-    cat_owner: asyncpg.Connection, sessions: async_sessionmaker[AsyncSession], moment: datetime, share: int
+    cat_owner: asyncpg.Connection,
+    sessions: async_sessionmaker[AsyncSession],
+    moment: datetime,
+    share: int,
+    more_later: bool,
 ) -> None:
     await cat_owner.execute(clock_sql(moment))
     plan = _plan(sessions)
-    assert await plan.remaining() == CallsLeft(share, by_pace=True)
+    assert await plan.remaining() == CallsLeft(share, by_pace=more_later)
     spent_before = max(share - 3, 0)
     if spent_before:
         await _seed(cat_owner, "plan", spent_before)
 
     assert await _spend_all(plan) == share - spent_before
 
-    assert await plan.remaining() == CallsLeft(0, by_pace=True)
+    assert await plan.remaining() == CallsLeft(0, by_pace=more_later)
     assert await _new_mail(sessions).try_spend()  # the day's new mail goes on
 
 

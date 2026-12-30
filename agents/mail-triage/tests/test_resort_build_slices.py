@@ -83,7 +83,7 @@ async def test_given_a_slice_when_mail_is_listed_then_no_more_is_asked_for_than_
     assert max(rig.mailbox.limits) == 10  # each listed mail costs a call for its date
 
 
-async def test_given_a_lost_cursor_when_the_build_runs_then_it_pauses_and_judges_nothing_again(
+async def test_given_a_lost_cursor_when_the_build_runs_then_the_checked_mails_close_as_a_part_and_none_is_judged_again(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     rig = Rig(per_run=10)
@@ -96,8 +96,8 @@ async def test_given_a_lost_cursor_when_the_build_runs_then_it_pauses_and_judges
     with caplog.at_level("DEBUG"):
         result = await rig.build.run_once()
 
-    assert result.status is BuildStatus.PAUSED
-    assert rig.store.plan() == before
+    assert result.status is BuildStatus.READY
+    assert (rig.store.plan().cursor, rig.store.plan().checked) == (before.cursor, 10)
     assert rig.judge.calls == 10
     assert before.cursor is not None
     assert before.cursor not in caplog.text

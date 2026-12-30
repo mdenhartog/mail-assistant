@@ -6,7 +6,15 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from app.core.budget_pace import BUDGET_RESERVE, CALLS_PER_MAIL, plan_allowance
+from app.core.budget_pace import (
+    BUDGET_RESERVE,
+    CALLS_PER_MAIL,
+    CallsLeft,
+    DaySpend,
+    Purpose,
+    calls_left,
+    plan_allowance,
+)
 
 
 @pytest.mark.parametrize(("hour", "calls"), [(0, 0), (1, 18), (2, 37), (12, 225), (23, 431)])
@@ -62,3 +70,14 @@ def test_given_a_later_hour_when_asked_then_the_plan_never_gets_less(limit: int,
 
 def test_given_the_fixed_numbers_when_read_then_new_mail_keeps_50_calls_and_a_mail_costs_at_most_2() -> None:
     assert (BUDGET_RESERVE, CALLS_PER_MAIL) == (50, 2)
+
+
+@pytest.mark.parametrize(("hour", "by_pace"), [(1, True), (22, True), (23, False)])
+def test_given_the_share_is_used_when_no_more_comes_that_day_then_it_is_the_budget_and_not_the_pace(
+    hour: int,
+    by_pace: bool,
+) -> None:
+    used = (500 - 50) * hour // 24
+    spend = DaySpend(hour_utc=hour, total=used, by_plan=used)
+
+    assert calls_left(spend, limit=500, floor=50, purpose=Purpose.PLAN) == CallsLeft(0, by_pace=by_pace)
