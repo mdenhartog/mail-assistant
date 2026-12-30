@@ -14,9 +14,9 @@ from app.core.resort_series import (
     Action,
     Decision,
     PauseReason,
-    SeriesEvent,
     SeriesState,
     decide,
+    is_too_old,
 )
 
 DAY = date(2026, 12, 1)
@@ -38,7 +38,6 @@ ENDED = Decision(Action.END, PauseReason.ENDED)
 EXPIRED = Decision(Action.END, PauseReason.EXPIRED)
 
 days = st.dates(min_value=date(2026, 1, 1), max_value=date(2027, 12, 31))
-events = st.frozensets(st.sampled_from(SeriesEvent))
 series_states = st.builds(
     SeriesState,
     started_on=days,
@@ -79,18 +78,6 @@ def test_given_a_plan_of_part_1_is_open_when_the_next_day_starts_then_it_waits_f
     assert decide(replace(SERIES, part_plans=plans), NEXT_DAY) == _wait(PauseReason.WAITING_FOR_PART)
 
 
-@pytest.mark.parametrize("event", list(SeriesEvent))
-@pytest.mark.parametrize("plans", [DONE, (PlanState.APPLYING, PlanState.READY)])
-def test_given_a_stop_or_a_list_change_when_decided_then_the_series_ends(
-    event: SeriesEvent, plans: tuple[PlanState, ...]
-) -> None:
-    assert decide(replace(SERIES, part_plans=plans), NEXT_DAY, frozenset({event})) == ENDED
-
-
-def test_given_the_events_when_listed_then_every_stop_of_the_design_is_one() -> None:
-    assert {event.value for event in SeriesEvent} == {"cancel", "undo", "lock", "web_lock", "list_changed"}
-
-
 @pytest.mark.parametrize("checked", [5000, 5001])
 def test_given_5000_mails_checked_when_decided_then_the_series_ends(checked: int) -> None:
     assert decide(replace(SERIES, checked=checked), NEXT_DAY) == ENDED
@@ -126,12 +113,19 @@ def test_given_a_series_older_than_14_days_when_decided_then_it_expires(age: int
     assert decide(replace(SERIES, part_closed_on=DAY + timedelta(days=13)), DAY + timedelta(days=age)) == expected
 
 
-def test_given_a_lost_cursor_when_later_days_start_then_it_waits_until_the_series_expires() -> None:
-    series = replace(SERIES, paused_by=PauseReason.CURSOR_LOST)
+@pytest.mark.parametrize("plans", [DONE, (PlanState.APPLYING, PlanState.READY)])
+@pytest.mark.parametrize("today", [DAY, NEXT_DAY])
+def test_given_a_lost_position_when_decided_then_the_series_ends_at_once(
+    plans: tuple[PlanState, ...], today: date
+) -> None:
+    assert decide(replace(SERIES, paused_by=PauseReason.CURSOR_LOST, part_plans=plans), today) == ENDED
 
-    assert decide(series, NEXT_DAY) == _wait(PauseReason.CURSOR_LOST)
-    assert decide(series, DAY + timedelta(days=15)) == EXPIRED
-    assert decide(series, NEXT_DAY, frozenset({SeriesEvent.CANCEL})) == ENDED
+
+@pytest.mark.parametrize(("age", "too_old"), [(0, False), (14, False), (15, True)])
+def test_given_the_day_of_the_request_when_its_age_is_asked_then_more_than_14_days_is_too_old(
+    age: int, too_old: bool
+) -> None:
+    assert is_too_old(DAY, DAY + timedelta(days=age)) is too_old
 
 
 def test_given_one_mail_checked_and_no_moves_when_its_plans_are_terminal_then_the_next_part_starts() -> None:
@@ -160,21 +154,20 @@ def test_given_a_series_without_a_part_when_it_is_made_then_it_is_refused() -> N
         replace(SERIES, part_plans=())
 
 
-@given(series_states, days, events, st.sampled_from([PauseReason.ENDED, PauseReason.EXPIRED]))
-def test_given_an_ended_series_when_any_event_arrives_then_it_stays_ended_with_its_first_reason(
-    series: SeriesState, today: date, happened: frozenset[SeriesEvent], reason: PauseReason
+@given(series_states, days, st.sampled_from([PauseReason.ENDED, PauseReason.EXPIRED]))
+def test_given_an_ended_series_when_decided_again_then_it_stays_ended_with_its_first_reason(
+    series: SeriesState, today: date, reason: PauseReason
 ) -> None:
-    assert decide(replace(series, ended_by=reason), today, happened) == Decision(Action.END, reason)
+    assert decide(replace(series, ended_by=reason), today) == Decision(Action.END, reason)
 
 
-@given(series_states, days, events)
+@given(series_states, days)
 def test_given_any_series_when_the_next_part_starts_then_every_condition_holds(
-    series: SeriesState, today: date, happened: frozenset[SeriesEvent]
+    series: SeriesState, today: date
 ) -> None:
-    if decide(series, today, happened).action is not Action.START_NEXT_PART:
+    if decide(series, today).action is not Action.START_NEXT_PART:
         return
     assert series.ended_by is None
-    assert not happened
     assert today > series.part_closed_on
     assert today - series.started_on <= timedelta(days=14)
     assert all(state in TERMINAL for state in series.part_plans)

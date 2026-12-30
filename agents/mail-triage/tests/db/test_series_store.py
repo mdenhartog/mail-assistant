@@ -166,7 +166,7 @@ async def test_given_an_empty_mailbox_when_the_build_reaches_its_end_then_the_pa
 
     assert await close(series.store, plan.plan_id)
 
-    assert await series.plans() == [("auto", 1, "replaced", None), ("review", 1, "ready", None)]
+    assert await series.plans() == [("auto", 1, "replaced", None), ("review", 1, "replaced", None)]
 
 
 async def test_given_part_1_is_done_when_part_2_starts_then_it_goes_on_at_the_end_of_part_1_with_its_own_items(

@@ -213,9 +213,10 @@ async def test_given_plans_from_before_when_the_revision_runs_then_each_is_part_
         "closed_at is not null as closed from categories.plan order by state"
     )
     assert [tuple(row) for row in rows] == [
-        ("applied", 1, None, "old1", False, None, True),
+        # no plan from before is a part that has just closed: nobody is told about it (RED-001)
+        ("applied", 1, None, "old1", False, None, False),
         ("building", 1, None, "old2", False, None, False),  # GmailBuild places a bare message id (unit 07)
-        ("ready", 1, None, None, False, None, True),
+        ("ready", 1, None, None, False, None, False),
     ]
 
 

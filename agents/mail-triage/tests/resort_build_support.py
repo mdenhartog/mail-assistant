@@ -185,6 +185,7 @@ class FakeBuildStore:
             request.request_id,
             request.threshold,
             part_no=part_no,
+            asked_on=self.asked_on[request.request_id],
             checked_before=sum(p.checked for p in before),
         )
         self.plans.append(plan)
@@ -237,7 +238,7 @@ class FakeBuildStore:
         self._set(plan_id, state=PlanState.READY, more_mail=stopped_by is not None, pause_reason=stopped_by)
         self.closed_on[plan_id] = self._clock().date()
         self.not_looked_at[plan_id] = not_looked_at
-        if stopped_by is not None and not self.items[plan_id]:  # nothing to review: the series goes on
+        if not self.items[plan_id]:  # nothing to review
             self._set(plan_id, state=PlanState.REPLACED)
         if self.auto_state.get(plan_id) is PlanState.BUILDING:  # the database approves the auto plan in this step
             self.auto_state[plan_id] = PlanState.SCHEDULED if self.auto[plan_id] else PlanState.REPLACED
@@ -272,6 +273,9 @@ class FakeBuildStore:
     async def end_series(self, plan_id: uuid.UUID, reason: PauseReason) -> bool:
         self.ended.append((plan_id, reason))
         self._set(plan_id, series_ended=True)
+        if self.plans[-1].state is PlanState.BUILDING:  # what was being built is dropped
+            self._set(plan_id, state=PlanState.REPLACED)
+            self.auto_state[plan_id] = PlanState.REPLACED
         return True
 
     async def rejected_ids(self, list_version: int) -> frozenset[str]:

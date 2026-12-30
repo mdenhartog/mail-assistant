@@ -241,3 +241,20 @@ async def test_given_no_apply_config_when_a_plan_is_approved_then_it_is_refused_
 
     assert sqlstate_of(error.value) == "MC409"
     assert await cat_owner.fetchval("select state from categories.plan where id = $1", plan.plan_id) == "ready"
+
+
+async def test_given_a_full_day_when_a_review_with_nothing_approved_is_finished_then_it_does_not_wait(
+    cat_owner: asyncpg.Connection, cat_api: asyncpg.Connection
+) -> None:
+    await set_apply_config(cat_owner, threshold=1, delay_minutes=15)
+    first = await seed_plan(cat_owner, tag="a")
+    await _approve_all_items(cat_api, first)
+    await _approve(cat_api, first)
+    await cat_owner.execute("update categories.plan set state = 'cancelled' where id = $1", first.plan_id)
+    second = await seed_plan(cat_owner, tag="b")
+    await cat_api.fetchval(DECIDE, second.mailbox, second.plan_id, len(second.item_ids), scope_all(), "rejected")
+
+    row = await _approve(cat_api, second)
+
+    assert row["state"] == "scheduled"
+    assert abs(await _offset(cat_owner, row["apply_after"])) < timedelta(minutes=1)  # nothing moves: nothing to cancel
