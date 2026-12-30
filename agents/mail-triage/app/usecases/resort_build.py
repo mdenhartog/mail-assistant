@@ -8,8 +8,14 @@ own, and the database copies the threshold onto it. This use case then continues
 replaces a ``building`` or ``ready`` plan that a newer list outdated. It lists mail newest first, reads each mail once,
 and writes an item only when the pair (topic, extra label) would change, with the confidence of the answer as a whole
 percentage. A mail that a sender rule files is decided in code at confidence 100 without a model call. It spends only
-the model budget above the reserve of ADR-0021; when that is used up the plan stays ``building`` and the next run
-continues from the stored cursor. Nothing here moves or labels mail: the mailbox port has no write.
+the paced share of the model budget above the reserve (ADR-0062). Nothing here moves or labels mail: the mailbox port
+has no write.
+
+Parts (ADR-0063): when the budget of the day is used, the mails checked so far close as one part, an ordinary pair of
+plans the user can handle at once; with no mail checked the plan waits. A stop by the pace, the end of a slice or a
+model that is down keeps the same part ``building``. The next part starts on a later UTC day, from the end of the part
+before it, when ``resort_series`` says so; the estimate and the cap count the whole series. A mail on which the model
+failed three times is unclear and the build goes past it.
 
 Every write of progress is one compare-and-set on the plan, so a plan that was replaced meanwhile gets no more items.
 The notice holds numbers only (AC-18); logs hold ids and counts, never mail text.
@@ -30,20 +36,21 @@ from app.core.budget_pace import CALLS_PER_MAIL
 from app.core.judgement import OTHER_ID, ListedCategory, NeedsAttention, file_under
 from app.core.managed import LabelRef, ManagedLabel, Role
 from app.core.pinned import pinned_kind
-from app.core.resort_plan import ModelFailures, PlanKind, PlanState, build_may_start, kind_for, on_list_changed
+from app.core.resort_plan import ModelFailures, PlanKind, PlanState, kind_for, on_list_changed
+from app.core.resort_series import Action, PauseReason, decide
 from app.core.scope import Scope, classify, clean_display
 from app.core.sender_rules import ExtraRule, RuleFiling, RuleSkipped, SenderRules
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-    from datetime import datetime
+    from datetime import date, datetime
 
     from app.adapters.gmail_read import FetchedMail
     from app.adapters.judge_anthropic import TrimmedMail
-    from app.core.budget_pace import CallBudget
+    from app.core.budget_pace import CallBudget, CallsLeft
     from app.core.judgement import Judgement
     from app.core.pinned import PinnedSenders
-    from app.core.resort_series import PauseReason
+    from app.core.resort_series import SeriesState
     from app.usecases.resort_apply import ResortLabels
 
 __all__ = [
@@ -133,6 +140,8 @@ class PlanRecord:
     more_mail: bool = False  # the part closed before the end of the mailbox
     series_ended: bool = False  # no later part may be built
     failures: ModelFailures = field(default_factory=ModelFailures)
+    checked_before: int = 0  # mails checked in the earlier parts: the cap counts the whole series
+    pause_reason: PauseReason | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +254,26 @@ class BuildStore(Protocol):
         """
         ...
 
+    async def today(self) -> date:
+        """The UTC day of the budget (the clock of the database)."""
+        ...
+
+    async def series(self) -> SeriesState | None:
+        """The newest series for the rules of ``resort_series``; ``None`` while its last part is building."""
+        ...
+
+    async def end_series(self, plan_id: uuid.UUID, reason: PauseReason) -> bool:
+        """End the series of the plan, so no later part is built or approved; true for the first call only."""
+        ...
+
+    async def record_pause(self, plan_id: uuid.UUID, reason: PauseReason) -> None:
+        """Store why the plan does not go on now; the next progress clears it."""
+        ...
+
+    async def record_failures(self, plan_id: uuid.UUID, run_id: str, failures: ModelFailures) -> None:
+        """Store how often the model failed on the mail at the position; only the holder of the build may."""
+        ...
+
     async def replace_plan(self, plan_id: uuid.UUID) -> bool:
         """End the series and replace its open plans with their items; an approved ``auto`` plan finishes.
 
@@ -323,7 +352,11 @@ def plan_ready_text(numbers: PlanNumbers) -> str:
 
 
 class _Pause(Exception):  # noqa: N818 - control flow inside this module only
-    """The budget or the model stops this run; the plan continues next run."""
+    """The run stops here: for a ``reason`` the plan shows, or (``None``) only until the next run."""
+
+    def __init__(self, reason: PauseReason | None = None) -> None:
+        super().__init__()
+        self.reason = reason
 
 
 class _Cancelled(Exception):  # noqa: N818 - control flow inside this module only
@@ -370,8 +403,8 @@ class ResortBuild:
             await self._store.replace_plan(latest.plan_id)  # a list change ends the series, also between two parts
             latest = await self._store.latest_plan()
         latest = await self._replace_for_new_request(latest)
-        if latest is None or build_may_start(latest.state):
-            latest = await self._start(current)
+        if latest is None or latest.state is not PlanState.BUILDING:
+            latest = await self._start(current) or await self._next_part(latest)
         if latest is None or not self._continues(latest, current):
             return BuildResult(BuildStatus.IDLE)
         return await self._build(latest, current)
@@ -393,6 +426,26 @@ class ResortBuild:
             return None
         return await self._store.start_plan(request, current.version, self._cap, part_no=1)
 
+    async def _next_part(self, last: PlanRecord | None) -> PlanRecord | None:
+        """The part after ``last`` when the rules of the series let it start today (ADR-0063)."""
+        series = None if last is None or last.series_ended else await self._store.series()
+        if last is None or last.request_id is None or last.threshold is None or series is None:
+            return None
+        decision = decide(series, await self._store.today())
+        if decision.action is Action.START_NEXT_PART:
+            request = ResortRequest(last.request_id, last.threshold)
+            return await self._store.start_plan(request, last.list_version, last.cap, part_no=last.part_no + 1)
+        if decision.reason is PauseReason.EXPIRED:
+            await self._store.end_series(last.plan_id, PauseReason.EXPIRED)
+        elif decision.action is Action.WAIT and decision.reason is not None and series.more_mail:
+            await self._say_why(last, decision.reason)
+        return None
+
+    async def _say_why(self, last: PlanRecord, reason: PauseReason) -> None:
+        """Store why the next part waits; a lost position stays the reason until the series ends."""
+        if last.pause_reason not in {reason, PauseReason.CURSOR_LOST}:
+            await self._store.record_pause(last.plan_id, reason)
+
     @staticmethod
     def _goes_on(latest: PlanRecord) -> bool:
         """Whether a list change stops something: a plan that is not approved, or a next part that would come."""
@@ -405,62 +458,74 @@ class ResortBuild:
     async def _build(self, plan: PlanRecord, current: BuildList) -> BuildResult:
         if not await self._store.hold_build(plan.plan_id, self._run_id, plan.cursor):
             return BuildResult(BuildStatus.PAUSED)  # another instance builds this plan
-        if plan.cursor is None:
+        if plan.part_no == 1 and plan.cursor is None:  # one estimate for the whole series
             await self._store.record_estimate(plan.plan_id, await asyncio.to_thread(self._mail.estimate_in_scope))
+        done = _Progress(plan.checked, plan.unclear, plan.items, plan.auto_items, plan.cursor)
+        stopped_by: PauseReason | None = None
         try:
-            checked, unclear, review, auto, cursor = await self._scan(plan, current)
-        except _Pause:
-            return BuildResult(BuildStatus.PAUSED)
+            await self._scan(plan, current, done)
+        except _Pause as pause:
+            if pause.reason is None:
+                return BuildResult(BuildStatus.PAUSED)
+            stopped_by = pause.reason
         except CursorLost:
             logger.warning("the position of the plan build is lost; it does not start again from the top")
-            return BuildResult(BuildStatus.PAUSED)
+            stopped_by = PauseReason.CURSOR_LOST
         except _Cancelled:
             return BuildResult(BuildStatus.CANCELLED)
-        not_looked_at = await asyncio.to_thread(self._mail.count_after, cursor) if checked >= plan.cap else 0
-        if not await self._store.close_part(plan.plan_id, self._run_id, not_looked_at=not_looked_at, stopped_by=None):
+        if stopped_by is PauseReason.PACE or (stopped_by is not None and done.checked == 0):
+            await self._store.record_pause(plan.plan_id, stopped_by)  # the same part goes on later
+            return BuildResult(BuildStatus.PAUSED)
+        return await self._close(plan, current, done, stopped_by)
+
+    async def _close(
+        self, plan: PlanRecord, current: BuildList, done: _Progress, stopped_by: PauseReason | None
+    ) -> BuildResult:
+        """Close the part with the mails checked so far, tell the user and write the tips."""
+        at_cap = plan.checked_before + done.checked >= plan.cap
+        not_looked_at = await asyncio.to_thread(self._mail.count_after, done.cursor) if at_cap else 0
+        if not await self._store.close_part(
+            plan.plan_id, self._run_id, not_looked_at=not_looked_at, stopped_by=stopped_by
+        ):
             return BuildResult(BuildStatus.CANCELLED)
-        numbers = PlanNumbers(checked, auto, review, unclear, not_looked_at)
+        numbers = PlanNumbers(done.checked, done.auto, done.review, done.unclear, not_looked_at)
         logger.info(
-            "plans ready checked=%d auto=%d review=%d unclear=%d not_looked_at=%d",
-            checked,
-            auto,
-            review,
-            unclear,
+            "part ready part=%d checked=%d auto=%d review=%d unclear=%d not_looked_at=%d stopped_by=%s",
+            plan.part_no,
+            done.checked,
+            done.auto,
+            done.review,
+            done.unclear,
             not_looked_at,
+            "end" if stopped_by is None else stopped_by.value,
         )
         await self._notifier.say(plan_ready_text(numbers))
         await self._tips.write(plan.plan_id, current.categories)  # after the notice: a help, never part of the plan
         return BuildResult(BuildStatus.READY, numbers)
 
-    async def _scan(self, plan: PlanRecord, current: BuildList) -> tuple[int, int, int, int, str | None]:
-        """Look at the listed mail until the cap, the end or the slice.
-
-        Return (checked, unclear, review items, auto items, cursor).
+    async def _scan(self, plan: PlanRecord, current: BuildList, done: _Progress) -> None:
+        """Look at the listed mail until the cap of the series or the end; ``done`` keeps what was reached.
 
         After ``per_run`` mails the run pauses (the progress of each mail is already stored) and the next run goes on.
         """
         names = await asyncio.to_thread(self._mail.label_names)
         rejected = await self._store.rejected_ids(plan.list_version)
         lookup = _Lookup(current, await self._store.managed_labels())
-        checked, unclear, review, auto, cursor = plan.checked, plan.unclear, plan.items, plan.auto_items, plan.cursor
+        room = plan.cap - plan.checked_before
         looked = 0
-        while checked < plan.cap:
+        while done.checked < room:
             left = self._per_run - looked  # at 0 one more is asked for: is there anything left to pause for?
-            page = await asyncio.to_thread(self._mail.candidates, cursor, min(PAGE_SIZE, max(left, 1)))
+            page = await asyncio.to_thread(self._mail.candidates, done.cursor, min(PAGE_SIZE, max(left, 1)))
             if not page:
                 break
             if left <= 0:
                 raise _Pause
             for candidate in page:
-                if checked >= plan.cap:
+                if done.checked >= room:
                     break
-                await self._still_ours(plan, cursor)
-                result = await self._look(plan, candidate, cursor, lookup, names, rejected)
+                await self._still_ours(plan, done.cursor)
+                await self._look(plan, candidate, done, lookup, names, rejected)
                 looked += 1
-                cursor = candidate.resume_after
-                checked, unclear = checked + result[0], unclear + result[1]
-                review, auto = review + (result[2] is PlanKind.REVIEW), auto + (result[2] is PlanKind.AUTO)
-        return checked, unclear, review, auto, cursor
 
     async def _still_ours(self, plan: PlanRecord, cursor: str | None) -> None:
         """Before each mail: a newer list replaces the plan at once (AC-33), and only the holder judges the mail."""
@@ -474,12 +539,12 @@ class ResortBuild:
         self,
         plan: PlanRecord,
         candidate: Candidate,
-        after: str | None,
+        done: _Progress,
         lookup: _Lookup,
         names: dict[str, str],
         rejected: frozenset[str],
-    ) -> tuple[int, int, PlanKind | None]:
-        """Look at one mail and write its progress; return (checked, unclear, the plan its item went to)."""
+    ) -> None:
+        """Look at one mail, write its progress and add it to ``done``."""
         item: ItemDraft | None = None
         checked = unclear = 0
         mail = (
@@ -494,48 +559,80 @@ class ResortBuild:
                 checked = unclear = 1
             elif scope is Scope.IN_SCOPE and pinned_kind(mail.auth_results, mail.sender, self._pinned) is None:
                 checked = 1
-                item = await self._judged_item(mail, lookup, lookup.held(refs))
+                if plan.failures.gives_up(candidate.resume_after):
+                    unclear = 1  # the model failed on this mail too often: no more calls for it (SAC-4)
+                else:
+                    item = await self._judged_item(plan, candidate, mail, lookup, lookup.held(refs))
         kind = PlanKind.REVIEW if item is None else kind_for(item.confidence_pct, plan.threshold)
         if not await self._store.record_progress(
             plan.plan_id,
             self._run_id,
             item=item,
             kind=kind,
-            after=after,
+            after=done.cursor,
             cursor=candidate.resume_after,
             checked=checked,
             unclear=unclear,
         ):
             raise _Cancelled
-        return checked, unclear, None if item is None else kind
+        done.cursor = candidate.resume_after
+        done.checked += checked
+        done.unclear += unclear
+        done.review += item is not None and kind is PlanKind.REVIEW
+        done.auto += item is not None and kind is PlanKind.AUTO
 
-    async def _judged_item(self, mail: FetchedMail, lookup: _Lookup, labels: list[ManagedLabel]) -> ItemDraft | None:
+    async def _judged_item(
+        self,
+        plan: PlanRecord,
+        candidate: Candidate,
+        mail: FetchedMail,
+        lookup: _Lookup,
+        labels: list[ManagedLabel],
+    ) -> ItemDraft | None:
         ruled = lookup.rules.apply(mail.auth_results, mail.sender)
         if isinstance(ruled, RuleFiling):  # decided in code: no model call, no budget (ADR-0054, ADR-0055)
             target = _Target(ruled.topic.category_id, _id_of(ruled.extra), CERTAIN)
         else:
-            target = await self._judged_target(mail, lookup, ruled)
+            try:
+                target = await self._judged_target(mail, lookup, ruled)
+            except ModelUnavailable:
+                logger.warning("model unavailable; the plan build continues next run")
+                failures = plan.failures.after_failure(candidate.resume_after)
+                await self._store.record_failures(plan.plan_id, self._run_id, failures)
+                raise _Pause from None
         return None if target is None else _draft(mail, lookup, labels, target)
 
     async def _judged_target(
         self, mail: FetchedMail, lookup: _Lookup, ruled: ExtraRule | RuleSkipped | None
     ) -> _Target | None:
-        if (await self._budget.remaining()).calls < CALLS_PER_MAIL:
-            raise _Pause
-        try:
-            verdict = await self._judge.judge(
-                trim_mail(mail.subject, mail.sender, mail.text), lookup.categories, lookup.instructions
-            )
-        except ModelUnavailable:
-            logger.warning("model unavailable; the plan build continues next run")
-            raise _Pause from None
+        left = await self._budget.remaining()
+        if left.calls < CALLS_PER_MAIL:
+            raise _Pause(_reason_of(left))
+        verdict = await self._judge.judge(
+            trim_mail(mail.subject, mail.sender, mail.text), lookup.categories, lookup.instructions
+        )
         if isinstance(verdict, NeedsAttention):
             if verdict.reason == "budget":
-                raise _Pause
+                raise _Pause(_reason_of(await self._budget.remaining()))
             return None  # no trustworthy answer: the mail stays where it is
         filing = file_under(verdict, lookup.categories, other_label=lookup.other_name)
         extra = _id_of(ruled.extra) if isinstance(ruled, ExtraRule) else _id_of(filing.extra)
         return _Target(filing.category_id, extra, _percent(verdict.confidence))
+
+
+def _reason_of(left: CallsLeft) -> PauseReason:
+    return PauseReason.PACE if left.by_pace else PauseReason.BUDGET
+
+
+@dataclass(slots=True)
+class _Progress:
+    """How far the part is, as stored after the last mail."""
+
+    checked: int
+    unclear: int
+    review: int  # items of the ``review`` plan
+    auto: int  # items of the ``auto`` plan
+    cursor: str | None
 
 
 _REPLACEABLE = frozenset({PlanState.BUILDING, PlanState.READY})

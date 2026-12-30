@@ -5,9 +5,9 @@ Pure logic: no I/O and no clock. The day is the UTC day of the database, passed 
 
 1. an ended series stays ended, with its first reason;
 2. a stop (Cancel, Undo or Lock of any part, a web lock) or a list change ends it;
-3. a part that is open for 14 days, or a series older than 14 days, expires;
-4. an open part is finished first, also when it is the last one: ending the series would forbid its approval;
-5. the cap, or no more mail, ends it;
+3. the cap, or no more mail, ends it once its last part is finished: a series that is done never expires;
+4. a part that is open for 14 days, or a series older than 14 days, expires;
+5. an open part is finished first, also when it is the last one: ending the series would forbid its approval;
 6. a lost cursor waits (it never restarts at the top), and so does the day the last part closed on;
 7. otherwise the next part starts.
 """
@@ -95,21 +95,22 @@ def _part_is_open(series: SeriesState) -> bool:
 
 
 def _end_reason(series: SeriesState, now_day: date, events: frozenset[SeriesEvent]) -> PauseReason | None:
-    """Rules 1 to 5: why the series is over, or None."""
+    """Rules 1 to 4: why the series is over, or None."""
     if series.ended_by is not None:
         return series.ended_by
     if events:
         return PauseReason.ENDED
     part_is_open = _part_is_open(series)
+    if not part_is_open and (series.checked >= series.cap or not series.more_mail):
+        return PauseReason.ENDED
     part_expired = part_is_open and now_day - series.part_closed_on >= PLAN_MAX_AGE
     if part_expired or now_day - series.started_on > PLAN_MAX_AGE:
         return PauseReason.EXPIRED
-    nothing_left = series.checked >= series.cap or not series.more_mail
-    return PauseReason.ENDED if nothing_left and not part_is_open else None
+    return None
 
 
 def _wait_reason(series: SeriesState, now_day: date) -> PauseReason | None:
-    """Rules 4 and 6: why a series that is not over does not go on today, or None."""
+    """Rules 5 and 6: why a series that is not over does not go on today, or None."""
     if _part_is_open(series):
         return PauseReason.WAITING_FOR_PART
     if series.paused_by is PauseReason.CURSOR_LOST or now_day <= series.part_closed_on:

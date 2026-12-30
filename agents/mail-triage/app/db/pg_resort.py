@@ -60,7 +60,9 @@ from app.usecases.resort_apply import ApplyItem, AuditMove, DuePlan, ResortLabel
 from app.usecases.resort_build import BuildList, ItemDraft, PlanRecord, ResortRequest
 
 if TYPE_CHECKING:
-    from sqlalchemy import ColumnElement
+    from datetime import date
+
+    from sqlalchemy import ColumnElement, ScalarSelect
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from app.usecases.resort_apply import SkipReason
@@ -126,7 +128,7 @@ async def read_managed_labels(sessions: async_sessionmaker[AsyncSession], mailbo
     )
 
 
-def _record(plan: Plan, items: int, auto_items: int = 0) -> PlanRecord:
+def _record(plan: Plan, items: int, auto_items: int, checked_before: int) -> PlanRecord:
     return PlanRecord(
         plan.id,
         plan.list_version,
@@ -143,6 +145,8 @@ def _record(plan: Plan, items: int, auto_items: int = 0) -> PlanRecord:
         plan.more_mail,
         plan.series_end_reason is not None,
         ModelFailures(plan.fail_mark, plan.fail_count),
+        checked_before,
+        None if plan.pause_reason is None else PauseReason(plan.pause_reason),
     )
 
 
@@ -223,11 +227,29 @@ class PgBuildStore:
                 if await self._insert_plan(session, request, PlanKind.AUTO, list_version, cap) is None:
                     await session.rollback()
                     return None
+                before = (
+                    await session.execute(select(self._checked_before()).where(*self._mine(review.id)))
+                ).scalar_one()
         except DBAPIError as error:
             if is_refusal(error):
                 return None
             raise
-        return _record(review, 0)
+        return _record(review, 0, 0, before)
+
+    def _checked_before(self) -> ScalarSelect[int]:
+        """The mails checked in the parts before a ``review`` plan (a column of a query on ``Plan``)."""
+        earlier = aliased(Plan)
+        return (
+            select(func.coalesce(func.sum(earlier.checked_count), 0))
+            .where(
+                earlier.mailbox_id == Plan.mailbox_id,
+                earlier.request_id == Plan.request_id,
+                earlier.kind == PlanKind.REVIEW.value,
+                earlier.part_no < Plan.part_no,
+            )
+            .correlate(Plan)
+            .scalar_subquery()
+        )
 
     async def _stopped_by_move_back(self, request_id: uuid.UUID) -> bool:
         asked = (
@@ -285,14 +307,20 @@ class PgBuildStore:
             .scalar_subquery()
         )
         statement = (
-            select(Plan, items, auto_items)
+            select(Plan, items, auto_items, self._checked_before())
             .where(Plan.mailbox_id == self._mailbox, Plan.kind == PlanKind.REVIEW.value)
             .order_by(Plan.created_at.desc(), Plan.part_no.desc(), Plan.id.desc())
             .limit(1)
         )
         async with self._sessions() as session:
             row = (await session.execute(statement)).first()
-        return None if row is None else _record(row[0], row[1], row[2])
+        return None if row is None else _record(row[0], row[1], row[2], row[3])
+
+    async def today(self) -> date:
+        """The UTC day of the database: the day of the budget and of the parts."""
+        async with self._sessions() as session:
+            now: datetime = (await session.execute(select(func.categories.utc_now()))).scalar_one()
+        return now.astimezone(UTC).date()
 
     async def series(self) -> SeriesState | None:
         """The newest series as the rules of ``resort_series`` need it; ``None`` while its last part is building."""

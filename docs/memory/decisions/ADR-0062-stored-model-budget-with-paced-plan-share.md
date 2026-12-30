@@ -19,6 +19,7 @@ The budget is an in-memory counter on the agent's clock (ADR-0021). A restart gi
 2. The count is stored in a ledger table: one row per mailbox, UTC day (from the database clock) and purpose (`new_mail`, `plan`, `catch_up`). One definer function `spend(purpose, calls)` does a conditional atomic spend and returns whether it succeeded. The agent role has SELECT and EXECUTE only; the web role has nothing. A trigger refuses a decrease or a re-dated row. Rows older than 90 days are purged.
 3. Every attempt that reaches the model provider counts as a call, including retries. An architecture test checks that every model call goes through the spend function.
 4. **Pacing (option A, the user's choice):** until hour `h` of the UTC day the purpose `plan` may spend at most `(limit - reserve) * h / 24` calls of the day. `new_mail` may use the whole limit. The plan can therefore never leave new mail with less than the reserve plus its unspent share.
+   A stop by the pace keeps the part building, because more calls come later that day. In the last hour of the day (23 UTC) the share does not grow any more, so a stop there counts as `budget` and the part closes (ADR-0063 point 1). Without this a day with little new mail would never close a part.
 
 ## Consequences
 
