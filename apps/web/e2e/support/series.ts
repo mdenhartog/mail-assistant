@@ -19,7 +19,7 @@ export const SERIES_PLANS = {
   waiting: { ...PLAN, progress: { ...PROGRESS, checked: 250 }, ...PART_1, pauseReason: "waiting_for_part" },
   /** Part 1 is done and part 2 comes tomorrow. */
   between: { ...NO_PLAN, ...PART_1, pauseReason: "budget" },
-  /** A part stayed open for 14 days. */
+  /** The series was open for 14 days. */
   expired: { ...NO_PLAN, ...PART_2, pauseReason: "expired" },
 } as const;
 
@@ -28,7 +28,7 @@ export const SENTENCES = {
   ready: "The next part waits until you have finished part 1.",
   waiting: "The next part waits until you have finished part 1.",
   between: "Paused: the daily budget is used. It continues tomorrow.",
-  expired: "This series ended because a part stayed open for 14 days.",
+  expired: "This series ended because it was open for 14 days.",
 } as const satisfies Record<keyof typeof SERIES_PLANS, string>;
 
 export const REFUSED = "A plan is still open, or its next part has yet to come. Wait until it is finished or cancelled.";
