@@ -70,6 +70,10 @@ export const NO_OPEN_PLAN = {
   applyThreshold: null,
   applyDelayMinutes: null,
   lastPlan: null,
+  part: null,
+  seriesChecked: 0,
+  seriesEstimate: null,
+  pauseReason: null,
 };
 
 export interface WireOptions {
