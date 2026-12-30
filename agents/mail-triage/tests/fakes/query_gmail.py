@@ -13,10 +13,11 @@ from typing import Any
 from tests.fakes.fake_gmail import FakeGmail
 
 _LABEL_TERM = re.compile(r'label:"([^"]*)"')
+_BEFORE = re.compile(r"before:(\d+)")
 
 
 class QueryGmail(FakeGmail):
-    """A Gmail double that understands ``in:inbox``, ``label:"name"`` and ``-in:sent``."""
+    """A Gmail double that understands ``in:inbox``, ``label:"name"``, ``-in:sent`` and ``before:<epoch second>``."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -25,6 +26,9 @@ class QueryGmail(FakeGmail):
     def answers_query(self, query: str, mail: Any) -> bool:
         self.queries.append(query)
         if {"SPAM", "TRASH"} & mail.labels or ("SENT" in mail.labels and "-in:sent" in query):
+            return False
+        before = _BEFORE.search(query)
+        if before and mail.received_ms >= int(before[1]) * 1000:
             return False
         wanted = [name.casefold() for name in _LABEL_TERM.findall(query)]
         names = [self.label_table[i].casefold() for i in mail.labels]

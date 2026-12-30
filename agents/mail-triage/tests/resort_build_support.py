@@ -20,7 +20,15 @@ from app.core.managed import ManagedLabel, ManagedSet, Role
 from app.core.pinned import PinnedSenders
 from app.core.resort_plan import PlanKind, PlanState
 from app.usecases.resort_apply import ResortLabels
-from app.usecases.resort_build import BuildList, Candidate, ItemDraft, PlanRecord, ResortBuild, ResortRequest
+from app.usecases.resort_build import (
+    BuildList,
+    Candidate,
+    CursorLost,
+    ItemDraft,
+    PlanRecord,
+    ResortBuild,
+    ResortRequest,
+)
 from category_policy.kinds import Kind
 from tests.fakes.budget_ledger import BudgetLedger
 from tests.fakes.fake_clock import FakeClock
@@ -218,6 +226,8 @@ class GmailBuildMailbox:
     def __init__(self, gmail: FakeGmail) -> None:
         self.gmail = gmail
         self.ghosts: list[str] = []  # listed, then deleted before they are read
+        self.cursor_lost = False
+        self.limits: list[int] = []  # how many mails each listing asked for
         self.listed_names: set[str] = {"Finance", "Travel", "Newsletter", "Receipt", OTHER_NAME}
 
     def label_names(self) -> dict[str, str]:
@@ -237,9 +247,15 @@ class GmailBuildMailbox:
         return len(self._listed())
 
     def candidates(self, after: str | None, limit: int) -> list[Candidate]:
+        self.limits.append(limit)
+        if self.cursor_lost:
+            raise CursorLost
         ids = self._listed()
         start = ids.index(after) + 1 if after is not None else 0
         return [Candidate(i, i) for i in ids[start : start + limit]]
+
+    def count_after(self, after: str | None) -> int:
+        return len(self.candidates(after, 1_000_000))
 
     def fetch(self, message_id: str) -> FetchedMail | None:
         mail = self.gmail.mail_table.get(message_id)
