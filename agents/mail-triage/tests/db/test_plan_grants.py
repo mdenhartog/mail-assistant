@@ -83,6 +83,7 @@ MATRIX: dict[str, dict[str, tuple[frozenset[str] | str, frozenset[str] | str, fr
         "agent": (ALL, ITEM_AGENT_INSERT, frozenset({"state", "reason", "attempts", "tip"})),
     },
     "resort_request": {"api": (ALL, NONE, NONE), "agent": (ALL, NONE, NONE)},  # written by request_resort alone
+    "model_budget_ledger": {"api": (NONE, NONE, NONE), "agent": (ALL, NONE, NONE)},  # spend_model_calls writes
     "plan_decision": {"api": (NONE, NONE, NONE), "agent": (ALL, NONE, NONE)},
     "plan_approval": {"api": (NONE, NONE, NONE), "agent": (ALL, NONE, NONE)},
     "apply_audit": {

@@ -617,6 +617,22 @@ class ResortRequest(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
 
+class ModelBudgetLedger(Base):
+    """The model calls spent per mailbox, UTC day and purpose (0032); written by ``spend_model_calls`` alone."""
+
+    __tablename__ = "model_budget_ledger"
+    __table_args__ = (
+        CheckConstraint("purpose IN ('new_mail', 'plan', 'catch_up')", name="ck_model_budget_ledger_purpose"),
+        CheckConstraint("calls > 0", name="ck_model_budget_ledger_calls"),
+        {"schema": "categories"},
+    )
+
+    mailbox_id: Mapped[str] = mapped_column(ForeignKey("categories.mailbox.id"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer)
+
+
 class Plan(Base):
     """One re-sort plan; its state moves follow ``app.core.resort_plan`` (a trigger refuses the others)."""
 
