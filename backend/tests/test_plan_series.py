@@ -170,3 +170,38 @@ async def test_given_the_plan_is_read_when_the_statements_are_watched_then_no_se
     text = "\n".join(seen)
     assert "categories.plan" in text
     assert not [name for name in ("build_cursor", "start_cursor", "fail_mark") if name in text]
+
+
+async def _replaced_when_closed(owner: asyncpg.Connection, kind: str, request: uuid.UUID, *, shown_first: bool) -> None:
+    """A plan that is replaced in the transaction that closed it, or later, as the agent and a list change do."""
+    plan_id = await seed_kind_plan(owner, kind, request, "building")
+    if shown_first:
+        await owner.execute("update categories.plan set state = 'ready' where id = $1", plan_id)
+        await owner.execute("update categories.plan set state = 'replaced' where id = $1", plan_id)
+        return
+    async with owner.transaction():
+        await owner.execute("update categories.plan set state = 'ready' where id = $1", plan_id)
+        await owner.execute("update categories.plan set state = 'replaced' where id = $1", plan_id)
+
+
+# REV-004: Move back of what did move stays within reach
+async def test_given_a_later_part_with_nothing_to_review_when_read_then_the_last_plan_is_the_one_that_moved_mail(
+    api: Api, owner: asyncpg.Connection
+) -> None:
+    request = await seed_request(owner)
+    applied = await seed_part(owner, request, state="applied", checked=5, reason="budget")
+    await owner.execute("update categories.plan set terminal_at = now() - interval '1 day' where id = $1", applied)
+    await _replaced_when_closed(owner, "review", request, shown_first=False)
+    await _replaced_when_closed(owner, "auto", request, shown_first=False)
+
+    last = (await call(api, "GET", "/api/plan")).json()["lastPlan"]
+
+    assert (last["id"], last["state"]) == (str(applied), "applied")
+
+
+async def test_given_a_review_that_was_shown_when_it_is_replaced_then_it_is_the_last_plan(
+    api: Api, owner: asyncpg.Connection
+) -> None:
+    await _replaced_when_closed(owner, "review", await seed_request(owner), shown_first=True)
+
+    assert (await call(api, "GET", "/api/plan")).json()["lastPlan"]["state"] == "replaced"
