@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from app.adapters.judge_anthropic import MAX_OUTPUT_TOKENS, ModelPoster, data_block
+from app.adapters.judge_anthropic import MAX_OUTPUT_TOKENS, BudgetSpent, ModelPoster, data_block
 from app.core.judgement import REASON_MAX_CHARS
 from app.core.sender_rules import UrgencyNotJudged, UrgencyVerdict
 
@@ -25,7 +25,8 @@ if TYPE_CHECKING:
     import httpx
     from pydantic import SecretStr
 
-    from app.adapters.judge_anthropic import DailyBudget, TrimmedMail
+    from app.adapters.judge_anthropic import TrimmedMail
+    from app.core.budget_pace import CallBudget
 
 __all__ = ["AnthropicUrgency", "parse_urgency"]
 
@@ -75,27 +76,25 @@ def parse_urgency(text: str) -> UrgencyVerdict:
 class AnthropicUrgency:
     """The ``UrgencyJudge`` backed by one small-model call per mail."""
 
-    def __init__(  # noqa: PLR0913 - every dependency is injected for tests; none is read from the environment
+    def __init__(
         self,
         *,
         client: httpx.AsyncClient,
         api_key: SecretStr,
         model: str,
-        budget: DailyBudget,
-        reserve: int,
+        budget: CallBudget,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        """Wire the HTTP client, key, model id, the shared daily budget and the reserve that is never touched."""
-        self._poster = ModelPoster(client, api_key, sleep=sleep)
+        """Wire the HTTP client, key, model id and the share of the daily budget it may spend."""
+        self._poster = ModelPoster(client, api_key, budget, sleep=sleep)
         self._model = model
-        self._budget = budget
-        self._reserve = reserve
 
     async def needs_attention(self, mail: TrimmedMail) -> UrgencyVerdict | UrgencyNotJudged:
-        """One call for this mail; ``UrgencyNotJudged`` when only the reserve is left, no call is made then."""
-        if self._budget.remaining() <= self._reserve or not self._budget.try_spend():
+        """One call for this mail; ``UrgencyNotJudged`` when the budget has no call left for it."""
+        try:
+            return parse_urgency(await self._poster.post(self._request(mail)))
+        except BudgetSpent:
             return UrgencyNotJudged("budget")
-        return parse_urgency(await self._poster.post(self._request(mail)))
 
     def _request(self, mail: TrimmedMail) -> dict[str, Any]:
         data = {"subject": mail.subject, "sender": mail.sender, "text": mail.text, "truncated": mail.truncated}

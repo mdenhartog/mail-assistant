@@ -20,6 +20,7 @@ from app.adapters.judge_anthropic import (
     DESCRIPTION_MAX_CHARS,
     MAX_OUTPUT_TOKENS,
     NAME_MAX_CHARS,
+    BudgetSpent,
     ModelPoster,
 )
 
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
     import httpx
     from pydantic import SecretStr
 
-    from app.adapters.judge_anthropic import DailyBudget
+    from app.core.budget_pace import CallBudget
 
 __all__ = ["MAX_ITEMS", "AnthropicTips", "TipAnswer", "TipItem", "TipNotMade", "parse_tip"]
 
@@ -92,27 +93,25 @@ def parse_tip(text: str) -> TipAnswer | None:
 class AnthropicTips:
     """The tip call backed by one small-model call per category."""
 
-    def __init__(  # noqa: PLR0913 - every dependency is injected for tests; none is read from the environment
+    def __init__(
         self,
         *,
         client: httpx.AsyncClient,
         api_key: SecretStr,
         model: str,
-        budget: DailyBudget,
-        reserve: int,
+        budget: CallBudget,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        """Wire the HTTP client, key, model id, the shared daily budget and the reserve that is never touched."""
-        self._poster = ModelPoster(client, api_key, sleep=sleep)
+        """Wire the HTTP client, key, model id and the share of the daily budget it may spend."""
+        self._poster = ModelPoster(client, api_key, budget, sleep=sleep)
         self._model = model
-        self._budget = budget
-        self._reserve = reserve
 
     async def tip(self, name: str, description: str, items: Sequence[TipItem]) -> TipAnswer | TipNotMade:
-        """One call for this category; ``TipNotMade("budget")`` when only the reserve is left, no call is made then."""
-        if self._budget.remaining() <= self._reserve or not self._budget.try_spend():
+        """One call for this category; ``TipNotMade("budget")`` when the budget has no call left for it."""
+        try:
+            answer = parse_tip(await self._poster.post(self._request(name, description, items)))
+        except BudgetSpent:
             return TipNotMade("budget")
-        answer = parse_tip(await self._poster.post(self._request(name, description, items)))
         return TipNotMade("invalid") if answer is None else answer
 
     def _request(self, name: str, description: str, items: Sequence[TipItem]) -> dict[str, Any]:

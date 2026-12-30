@@ -26,7 +26,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
 from app.adapters.judge_anthropic import ModelUnavailable, trim_mail
-from app.core.budget_pace import BUDGET_RESERVE, CALLS_PER_MAIL
+from app.core.budget_pace import CALLS_PER_MAIL
 from app.core.judgement import OTHER_ID, ListedCategory, NeedsAttention, file_under
 from app.core.managed import LabelRef, ManagedLabel, Role
 from app.core.pinned import pinned_kind
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
     from app.adapters.gmail_read import FetchedMail
     from app.adapters.judge_anthropic import TrimmedMail
+    from app.core.budget_pace import CallBudget
     from app.core.judgement import Judgement
     from app.core.pinned import PinnedSenders
     from app.usecases.resort_apply import ResortLabels
@@ -282,14 +283,6 @@ class BuildTips(Protocol):
         ...
 
 
-class BudgetView(Protocol):
-    """A read-only look at today's model budget."""
-
-    def remaining(self) -> int:
-        """Calls left today, reserve included."""
-        ...
-
-
 def plan_ready_text(numbers: PlanNumbers) -> str:
     """The notice: numbers and fixed words only, never a sender, subject or category name (AC-18)."""
     return (
@@ -318,7 +311,7 @@ class ResortBuild:
         store: BuildStore,
         notifier: BuildNotifier,
         tips: BuildTips,
-        budget: BudgetView,
+        budget: CallBudget,
         now: Callable[[], datetime],
         pinned: PinnedSenders,
         cap: int = PLAN_CAP,
@@ -480,7 +473,7 @@ class ResortBuild:
     async def _judged_target(
         self, mail: FetchedMail, lookup: _Lookup, ruled: ExtraRule | RuleSkipped | None
     ) -> _Target | None:
-        if self._budget.remaining() < BUDGET_RESERVE + CALLS_PER_MAIL:
+        if (await self._budget.remaining()).calls < CALLS_PER_MAIL:
             raise _Pause
         try:
             verdict = await self._judge.judge(
