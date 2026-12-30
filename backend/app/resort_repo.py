@@ -1,7 +1,7 @@
 """Sort-again requests as the web role (U-label-structure-21, ADR-0056).
 
 The api has no INSERT on the request table: a request is made through ``categories.request_resort`` alone, which checks
-the threshold and refuses while a plan is open. Every query filters on the mailbox id.
+the threshold and refuses while a series of parts is unfinished (ADR-0063). Every query filters on the mailbox id.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ class ResortRepository:
         return None if value is None else int(value)
 
     async def request(self, threshold: int, now: datetime, per_hour: int) -> uuid.UUID:
-        """Make a request when the hourly limit, an unanswered request and an open plan allow it.
+        """Make a request when the hourly limit, an unanswered request and an unfinished series allow it.
 
         Args:
             threshold: The whole number from 50 to 100 (the database checks it again).
@@ -70,7 +70,7 @@ class ResortRepository:
 
         Raises:
             RateLimited: The hourly limit is used up; carries the wait until the oldest request is an hour old.
-            PlanConflict: A plan is open, or the latest request has not become a plan yet; nothing was written.
+            PlanConflict: A series is unfinished, or the latest request has no plan yet; nothing was written.
             PlanMalformed: The database refused the threshold.
             DBAPIError: Any other database failure (not translated).
         """

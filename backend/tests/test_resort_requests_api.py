@@ -203,6 +203,29 @@ async def test_given_a_request_whose_plan_has_ended_when_posted_then_a_new_reque
     assert await owner.fetchval(COUNT, MAILBOX) == 2
 
 
+# U-daily-budget-partial-plan-11, criteria 3, 4 and 8: the database decides what "unfinished" means (ADR-0063).
+async def test_given_a_done_part_1_with_more_mail_when_posted_then_409_and_nothing_stored_until_the_series_ends(
+    api: Api,
+    owner: asyncpg.Connection,
+) -> None:
+    await mailbox(owner)
+    client = await sign_in(api)
+    first = (await client.ask(60)).json()
+    await seed_plan(owner, "applied", uuid.UUID(first["requestId"]))
+    await owner.execute("update categories.plan set more_mail = true")
+
+    refused = await client.ask(70)
+
+    assert refused.status_code == 409
+    assert refused.json() == {"type": "about:blank", "title": "Conflict", "status": 409}
+    assert await owner.fetchval(COUNT, MAILBOX) == 1
+
+    await owner.execute("update categories.plan set series_end_reason = 'ended', series_ended_at = now()")
+
+    assert (await client.ask(70)).status_code == 201
+    assert await owner.fetchval(COUNT, MAILBOX) == 2
+
+
 # Criterion 4
 @pytest.mark.parametrize(
     "switch",

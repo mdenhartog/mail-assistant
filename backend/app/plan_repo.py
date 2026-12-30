@@ -43,6 +43,16 @@ _AUTO_SUMMARY = text(
     "FROM categories.plan p WHERE p.mailbox_id = :mailbox AND p.kind = 'auto' AND p.request_id = :request "
     "ORDER BY p.created_at DESC LIMIT 1"
 )
+# The series of the latest sort-again request (ADR-0063): the totals over its parts, and the number and
+# the reason of the last one.
+# The end of the series wins from a pause. The estimate is made once, when the first part starts.
+_SERIES = text(
+    "SELECT p.part_no, coalesce(p.series_end_reason, p.pause_reason) AS reason, "
+    "sum(p.checked_count) OVER () AS checked, max(p.estimate_total) OVER () AS estimate "
+    "FROM categories.plan p WHERE p.mailbox_id = :mailbox AND p.kind = 'review' AND p.request_id = ("
+    "SELECT r.id FROM categories.resort_request r WHERE r.mailbox_id = :mailbox ORDER BY r.at DESC, r.id DESC LIMIT 1) "
+    "ORDER BY p.part_no DESC LIMIT 1"
+)
 # The plan that ended most recently and is still kept (the purge removes the rest); a discarded one is not shown.
 # For an applied plan the apply removes the items it moved and adds their number to ``moved_count``; items still there
 # are added. A cancelled or replaced plan moved nothing.
@@ -143,6 +153,16 @@ class AutoSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class Series:
+    """The parts of the latest request together: the last part, the totals and why it does not go on."""
+
+    part: int | None = None
+    checked: int = 0
+    estimate: int | None = None
+    pause_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class EndedPlan:
     """A plan that ended (applied, cancelled or replaced), how and when."""
 
@@ -189,7 +209,7 @@ class ItemRow:
 
 @dataclass(frozen=True, slots=True)
 class PlanSnapshot:
-    """The open plan with its groups and decision counts, and the plan that ended last."""
+    """The open plan with its groups and decision counts, the plan that ended last and the latest series."""
 
     open: OpenPlan | None
     groups: tuple[GroupRow, ...]
@@ -198,6 +218,7 @@ class PlanSnapshot:
     apply_threshold: int | None
     apply_delay_minutes: int | None
     auto: AutoSummary = AutoSummary()
+    series: Series = Series()
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,7 +341,7 @@ class PlanRepository:
         self._mailbox = mailbox_id
 
     async def snapshot(self) -> PlanSnapshot:
-        """Read the open plan, its groups and decision counts, and the plan that ended most recently.
+        """Read the open plan, its groups and decision counts, the plan that ended last and the latest series.
 
         Returns:
             The snapshot; no open plan when there is none.
@@ -330,6 +351,7 @@ class PlanRepository:
             row = (await session.execute(_OPEN_PLAN, params)).first()
             ended = (await session.execute(_LAST_ENDED, params)).first()
             config = (await session.execute(_APPLY_CONFIG, params)).first()
+            parts = (await session.execute(_SERIES, params)).first()
             open_plan = None if row is None else _open_plan_of(row)
             groups: tuple[GroupRow, ...] = ()
             decisions: dict[str, int] = {}
@@ -346,6 +368,7 @@ class PlanRepository:
             None if config is None else config.threshold,
             None if config is None else config.delay_minutes,
             auto,
+            Series() if parts is None else Series(parts.part_no, parts.checked, parts.estimate, parts.reason),
         )
 
     async def items(self, page: int, page_size: int, query: ItemQuery) -> ItemsPage:

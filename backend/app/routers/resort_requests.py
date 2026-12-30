@@ -40,7 +40,7 @@ def _service(request: Request) -> ResortRequests:
     responses={
         401: {"description": "No live session"},
         403: {"description": "Missing or wrong token, wrong Origin or cross-site request"},
-        409: {"description": "A plan is open, or the latest request has not become a plan yet; nothing was stored"},
+        409: {"description": "The latest request is unfinished (no plan yet, a part open or still to come)"},
         415: {"description": "The body is not JSON"},
         422: {"description": "The threshold is not a JSON integer from 50 to 100"},
         429: {"description": "Too many requests in an hour (the limit of list saves); see Retry-After"},
@@ -48,7 +48,7 @@ def _service(request: Request) -> ResortRequests:
     },
 )
 async def create_resort_request(body: ResortRequestCreate, request: Request) -> ResortRequested | JSONResponse:
-    """Ask the agent to sort the mail again with a threshold; one request while no plan or request is open.
+    """Ask the agent to sort the mail again with a threshold; refused while an earlier one is not finished.
 
     Args:
         body: The threshold, a JSON integer from 50 to 100.
