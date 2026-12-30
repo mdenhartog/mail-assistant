@@ -53,6 +53,7 @@ __all__ = [
     "BuildStatus",
     "BuildTips",
     "Candidate",
+    "CursorLost",
     "ItemDraft",
     "PlanNumbers",
     "PlanRecord",
@@ -162,6 +163,14 @@ class ItemDraft:
     confidence_pct: int
 
 
+class CursorLost(RuntimeError):  # noqa: N818  # a finding, not a failure of Gmail
+    """The place of the stored cursor cannot be found; the listing must not start again from the top (ADR-0063)."""
+
+    def __init__(self) -> None:
+        """Fixed words only: a cursor is never logged."""
+        super().__init__("cursor_lost")
+
+
 class BuildMailbox(Protocol):
     """Gmail, read only. Blocking calls; run in a thread."""
 
@@ -177,8 +186,13 @@ class BuildMailbox(Protocol):
         """List up to ``limit`` mails of the inbox or a managed label (not spam or trash).
 
         Newest first, strictly after the cursor ``after`` (``None`` starts at the top). The use case decides scope
-        again by label id, so a listing that is too wide never plans mail of a label that is not managed.
+        again by label id, so a listing that is too wide never plans mail of a label that is not managed. Raises
+        ``CursorLost`` when the cursor cannot be placed.
         """
+        ...
+
+    def count_after(self, after: str | None) -> int:
+        """How many mails that listing still holds after the cursor; raises ``CursorLost`` like ``candidates``."""
         ...
 
     def fetch(self, message_id: str) -> FetchedMail | None:
@@ -367,9 +381,12 @@ class ResortBuild:
             checked, unclear, review, auto, cursor = await self._scan(plan, current)
         except _Pause:
             return BuildResult(BuildStatus.PAUSED)
+        except CursorLost:
+            logger.warning("the position of the plan build is lost; it does not start again from the top")
+            return BuildResult(BuildStatus.PAUSED)
         except _Cancelled:
             return BuildResult(BuildStatus.CANCELLED)
-        not_looked_at = await self._count_rest(cursor) if checked >= plan.cap else 0
+        not_looked_at = await asyncio.to_thread(self._mail.count_after, cursor) if checked >= plan.cap else 0
         if not await self._store.complete_build(plan.plan_id, not_looked_at=not_looked_at):
             return BuildResult(BuildStatus.CANCELLED)
         numbers = PlanNumbers(checked, auto, review, unclear, not_looked_at)
@@ -398,14 +415,15 @@ class ResortBuild:
         checked, unclear, review, auto, cursor = plan.checked, plan.unclear, plan.items, plan.auto_items, plan.cursor
         looked = 0
         while checked < plan.cap:
-            page = await asyncio.to_thread(self._mail.candidates, cursor, PAGE_SIZE)
+            left = self._per_run - looked  # at 0 one more is asked for: is there anything left to pause for?
+            page = await asyncio.to_thread(self._mail.candidates, cursor, min(PAGE_SIZE, max(left, 1)))
             if not page:
                 break
+            if left <= 0:
+                raise _Pause
             for candidate in page:
                 if checked >= plan.cap:
                     break
-                if looked >= self._per_run:
-                    raise _Pause
                 await self._still_current(plan)
                 result = await self._look(plan, candidate, lookup, names, rejected)
                 looked += 1
@@ -419,13 +437,6 @@ class ResortBuild:
         if (await self._store.current_list()).version != plan.list_version:
             await self._store.replace_plan(plan.plan_id)
             raise _Cancelled
-
-    async def _count_rest(self, cursor: str | None) -> int:
-        count = 0
-        while page := await asyncio.to_thread(self._mail.candidates, cursor, PAGE_SIZE):
-            count += len(page)
-            cursor = page[-1].resume_after
-        return count
 
     async def _look(
         self,

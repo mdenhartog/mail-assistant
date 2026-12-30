@@ -1,8 +1,9 @@
 """U-mail-categories-22, criterion 3: the Gmail side of the plan build, on the Gmail double.
 
 Only mail of the inbox or under a managed label is offered (spam, trash and archived mail are not), newest
-first. A cursor is a message id: a new process (after a crash) continues just after it, with no mail twice and none
-missed. A mail that was deleted after it was listed reads as ``None``.
+first. A cursor is a mark of the date and the id of a mail (INT-011, U-daily-budget-partial-plan-07, ADR-0063): a new
+process continues just after it, with no mail twice and none missed, also when that mail is gone. A mail that was
+deleted after it was listed reads as ``None``.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from googleapiclient.errors import HttpError
 
 from app.adapters.gmail_build import IN_SCOPE_QUERY, PAGE_SIZE, GmailBuild, scope_query
 from app.core.managed import ManagedLabel, ManagedSet, Role
+from app.usecases.resort_build import CursorLost
 from tests.fakes.query_gmail import QueryGmail as FakeGmail
 
 
@@ -87,15 +89,121 @@ def test_pages_are_walked_in_order_across_the_page_size_and_the_limit() -> None:
     assert seen == list(reversed(mails))
 
 
-def test_a_cursor_whose_mail_was_deleted_starts_again_from_the_top_instead_of_getting_stuck() -> None:
+def _drain(gmail: FakeGmail, cursor: str | None, limit: int) -> list[str]:
+    seen: list[str] = []
+    while page := _build(gmail, page_size=2).candidates(cursor, limit):
+        seen += _ids(page)
+        cursor = page[-1].resume_after
+    return seen
+
+
+def test_given_the_mail_of_the_mark_was_deleted_when_listed_again_then_it_continues_after_its_date() -> None:
+    gmail = FakeGmail()
+    mails = [gmail.add_mail(("INBOX",)) for _ in range(6)]
+    last = _build(gmail).candidates(None, 3)[-1]
+    gmail.delete_mail(last.message_id)
+    gmail.add_mail(("INBOX",))  # new mail on top is not part of the rest either
+
+    assert _drain(gmail, last.resume_after, 100) == list(reversed(mails[:3]))
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3])
+def test_given_mails_of_one_second_and_one_millisecond_when_listed_in_parts_then_each_is_listed_once(
+    limit: int,
+) -> None:
+    gmail = FakeGmail()
+    second = 1_800_000_000_000
+    old = gmail.add_mail(("INBOX",), received_ms=second - 1)
+    same = [gmail.add_mail(("INBOX",), mid=mid, received_ms=second + 5) for mid in ("m7", "m9", "m8")]  # any order
+    late = gmail.add_mail(("INBOX",), received_ms=second + 999)
+
+    seen = _drain(gmail, None, limit)
+
+    assert seen == [late, "m9", "m8", "m7", old]
+    assert set(same) <= set(seen)
+
+
+def test_given_a_mark_when_listed_then_the_search_starts_at_its_second_and_does_not_walk_from_the_top() -> None:
+    gmail = FakeGmail()
+    for _ in range(50):
+        gmail.add_mail(("INBOX",))
+    cursor = _build(gmail).candidates(None, 40)[-1].resume_after
+    gmail.calls.clear()
+
+    _build(gmail, page_size=2).candidates(cursor, 2)
+
+    assert gmail.calls.count("messages.list") <= 3
+    assert gmail.calls.count("messages.get") <= 4
+
+
+def test_given_a_cursor_from_before_the_marks_when_its_mail_exists_then_the_listing_continues_after_it() -> None:
     gmail = FakeGmail()
     mails = [gmail.add_mail(("INBOX",)) for _ in range(4)]
-    cursor = _build(gmail).candidates(None, 2)[-1].resume_after
-    gmail.delete_mail(cursor)
 
-    found = _build(gmail).candidates(cursor, 100)
+    assert _ids(_build(gmail).candidates(mails[2], 100)) == [mails[1], mails[0]]
 
-    assert _ids(found) == [m for m in reversed(mails) if m != cursor]
+
+@pytest.mark.parametrize("cursor", ["m2", "x:m2", ":m2", "", "-5:m2"])
+def test_given_a_mark_that_cannot_be_placed_when_listed_then_the_cursor_is_lost_and_nothing_is_listed(
+    cursor: str,
+) -> None:
+    gmail = FakeGmail()
+    for _ in range(4):
+        gmail.add_mail(("INBOX",))
+    gmail.delete_mail("m2")
+    build = _build(gmail)
+
+    with pytest.raises(CursorLost) as lost:
+        build.candidates(cursor, 100)
+    with pytest.raises(CursorLost):
+        build.count_after(cursor)
+
+    assert "messages.list" not in gmail.calls
+    assert "m2" not in str(lost.value)
+    assert lost.value.__cause__ is None
+
+
+def test_given_another_failure_when_an_old_cursor_is_placed_then_it_is_not_reported_as_lost() -> None:
+    gmail = FakeGmail()
+    mid = gmail.add_mail(("INBOX",))
+    gmail.fail_next(403)
+
+    with pytest.raises(HttpError):
+        _build(gmail).candidates(mid, 1)
+
+
+def test_given_a_mail_deleted_while_it_is_listed_when_its_date_is_asked_then_it_is_left_out() -> None:
+    gmail = FakeGmail()
+    mails = [gmail.add_mail(("INBOX",)) for _ in range(3)]
+    gmail.fail_call("messages.get", 404)
+
+    assert _ids(_build(gmail).candidates(None, 100)) == [mails[1], mails[0]]
+
+
+def test_given_a_mark_when_the_rest_is_counted_then_only_the_mail_after_it_counts() -> None:
+    gmail = FakeGmail()
+    for _ in range(9):
+        gmail.add_mail(("INBOX",))
+    build = _build(gmail, page_size=2)
+    cursor = build.candidates(None, 4)[-1].resume_after
+    gmail.calls.clear()
+
+    assert build.count_after(cursor) == 5
+    assert build.count_after(None) == 9
+    assert gmail.calls.count("messages.get") <= 2  # only the mails near the mark need their date
+
+
+def test_given_a_listing_when_logs_are_read_then_they_hold_no_id_and_no_date(caplog: pytest.LogCaptureFixture) -> None:
+    gmail = FakeGmail()
+    mid = gmail.add_mail(("INBOX",), mid="needle", received_ms=1_812_345_678_901)
+    with caplog.at_level("DEBUG"):
+        cursor = _build(gmail).candidates(None, 1)[-1].resume_after
+        _build(gmail).candidates(cursor, 1)
+        with pytest.raises(CursorLost):
+            _build(gmail).candidates("gone", 1)
+
+    assert mid not in caplog.text
+    assert "18123456" not in caplog.text
 
 
 def test_a_deleted_mail_reads_as_none_and_an_existing_one_has_its_headers_text_and_labels() -> None:
