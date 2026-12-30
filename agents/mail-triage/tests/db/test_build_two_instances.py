@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.db.pg_resort import PgBuildStore
 from app.usecases.resort_build import BuildStatus, ResortBuild
 from tests.db.agent_engine import create_agent_engine
+from tests.db.budget_support import clock_sql
 from tests.db.plan_support import set_apply_config
 from tests.db.resort_support import MAILBOX, seed_list
 from tests.resort_build_support import PINNED, Rig, ScriptedJudge
@@ -114,3 +116,24 @@ async def test_given_an_instance_that_died_when_its_lease_ends_then_the_other_fi
     assert done.status is BuildStatus.READY
     assert two.judged() == Counter({f"s{number}": 1 for number in range(MAILS)})
     assert await cat_owner.fetchval("select checked_count from categories.plan where kind = 'review'") == MAILS
+
+
+async def test_given_a_day_budget_of_two_mails_when_days_pass_then_the_parts_cover_every_mail_once(
+    two: Instances, cat_owner: asyncpg.Connection
+) -> None:
+    today = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    build, judge = two.builds[0], two.judges[0]
+    for day in range(3):
+        await cat_owner.execute(clock_sql(today + timedelta(days=day)))
+        judge.budget_after = 2 * (day + 1)
+        assert (await build.run_once()).status is BuildStatus.READY
+        assert (await build.run_once()).status is BuildStatus.IDLE
+        await cat_owner.execute("update categories.plan set state = 'cancelled' where state = 'scheduled'")
+        await cat_owner.execute("update categories.plan set state = 'replaced' where state = 'ready'")
+        assert (await build.run_once()).status is BuildStatus.IDLE  # the same day
+
+    assert two.judged() == Counter({f"s{number}": 1 for number in range(MAILS)})
+    rows = await cat_owner.fetch(
+        "select part_no, checked_count, more_mail from categories.plan where kind = 'review' order by part_no"
+    )
+    assert [tuple(row) for row in rows] == [(1, 2, True), (2, 2, True), (3, 2, False)]

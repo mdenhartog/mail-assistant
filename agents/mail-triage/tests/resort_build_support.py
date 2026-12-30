@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from app.adapters.gmail_read import FetchedMail
+from app.adapters.judge_anthropic import ModelUnavailable
 from app.core.budget_pace import CallsLeft
 from app.core.judgement import (
     OTHER_ID,
@@ -19,9 +20,11 @@ from app.core.judgement import (
 )
 from app.core.managed import ManagedLabel, ManagedSet, Role
 from app.core.pinned import PinnedSenders
-from app.core.resort_plan import PlanKind, PlanState
+from app.core.resort_plan import ModelFailures, PlanKind, PlanState
+from app.core.resort_series import PauseReason, SeriesState
 from app.usecases.resort_apply import ResortLabels
 from app.usecases.resort_build import (
+    PLAN_CAP,
     BuildList,
     Candidate,
     CursorLost,
@@ -38,9 +41,9 @@ from tests.fakes.fake_telegram import FakeTelegram
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from datetime import date
 
     from app.adapters.judge_anthropic import TrimmedMail
-    from app.core.resort_series import PauseReason
 
 OTHER_NAME = "Other"  # the default of the "Other" setting
 ARCHIVE_NAME = "Archive"  # the default of the archive setting
@@ -55,6 +58,7 @@ CATEGORIES = (
 )
 PINNED = PinnedSenders(google_security=frozenset({"accounts.google.com"}), sign_in=frozenset({"mail.example.test"}))
 LEASE = timedelta(minutes=5)
+_BUILD_PAUSES = frozenset({PauseReason.BUDGET, PauseReason.PACE, PauseReason.CURSOR_LOST})
 DAILY_TOTAL = 100
 RESERVE = 50
 
@@ -108,6 +112,9 @@ class FakeBuildStore:
         self.auto_state: dict[uuid.UUID, PlanState] = {}
         self.auto: dict[uuid.UUID, list[ItemDraft]] = {}
         self.leases: dict[uuid.UUID, tuple[str, datetime]] = {}  # plan -> the run that builds it, and until when
+        self.closed_on: dict[uuid.UUID, date] = {}
+        self.asked_on: dict[uuid.UUID, date] = {}
+        self.ended: list[tuple[uuid.UUID, PauseReason]] = []
 
     def save_list(self, categories: Sequence[ListedCategory] = CATEGORIES) -> None:
         """The user saves a new list version now."""
@@ -148,6 +155,7 @@ class FakeBuildStore:
         """The api writes a "Sort everything again" request."""
         request = ResortRequest(uuid.uuid4(), threshold)
         self.requests.append(request)
+        self.asked_on[request.request_id] = self._clock().date()
         return request
 
     async def open_request(self) -> ResortRequest | None:
@@ -163,10 +171,23 @@ class FakeBuildStore:
         open_states = (PlanState.BUILDING, PlanState.READY, PlanState.SCHEDULED, PlanState.APPLYING)
         if any(p.state in open_states for p in self.plans) or any(s in open_states for s in self.auto_state.values()):
             return None
+        before = [p for p in self.plans if p.request_id == request.request_id]
+        if part_no != len(before) + 1 or any(p.series_ended for p in before):
+            return None
         plan = PlanRecord(
-            uuid.uuid4(), list_version, PlanState.BUILDING, None, 0, 0, 0, cap, request.request_id, request.threshold
+            uuid.uuid4(),
+            list_version,
+            PlanState.BUILDING,
+            before[-1].cursor if before else None,
+            0,
+            0,
+            0,
+            cap,
+            request.request_id,
+            request.threshold,
+            part_no=part_no,
+            checked_before=sum(p.checked for p in before),
         )
-        assert part_no == 1  # the build in parts is unit 09
         self.plans.append(plan)
         self.items[plan.plan_id] = []
         self.auto[plan.plan_id] = []
@@ -214,10 +235,42 @@ class FakeBuildStore:
         plan = self._building(plan_id)
         if plan is None or not self._holds(plan_id, run_id) or (stopped_by is not None and plan.checked == 0):
             return False
-        self._set(plan_id, state=PlanState.READY, more_mail=stopped_by is not None)
+        self._set(plan_id, state=PlanState.READY, more_mail=stopped_by is not None, pause_reason=stopped_by)
+        self.closed_on[plan_id] = self._clock().date()
         self.not_looked_at[plan_id] = not_looked_at
         if self.auto_state.get(plan_id) is PlanState.BUILDING:  # the database approves the auto plan in this step
             self.auto_state[plan_id] = PlanState.SCHEDULED if self.auto[plan_id] else PlanState.REPLACED
+        return True
+
+    async def record_pause(self, plan_id: uuid.UUID, reason: PauseReason) -> None:
+        self._set(plan_id, pause_reason=reason)
+
+    async def record_failures(self, plan_id: uuid.UUID, run_id: str, failures: ModelFailures) -> None:
+        if self._holds(plan_id, run_id):
+            self._set(plan_id, failures=failures)
+
+    async def today(self) -> date:
+        return self._clock().date()
+
+    async def series(self) -> SeriesState | None:
+        last = self.plans[-1] if self.plans else None
+        if last is None or last.request_id is None or last.state is PlanState.BUILDING:
+            return None
+        paused = last.pause_reason if last.pause_reason in _BUILD_PAUSES else PauseReason.BUDGET
+        return SeriesState(
+            started_on=self.asked_on[last.request_id],
+            part_closed_on=self.closed_on[last.plan_id],
+            part_plans=(last.state, self.auto_state[last.plan_id]),
+            checked=last.checked_before + last.checked,
+            cap=last.cap,
+            more_mail=last.more_mail,
+            paused_by=paused or PauseReason.BUDGET,
+            ended_by=PauseReason.ENDED if last.series_ended else None,
+        )
+
+    async def end_series(self, plan_id: uuid.UUID, reason: PauseReason) -> bool:
+        self.ended.append((plan_id, reason))
+        self._set(plan_id, series_ended=True)
         return True
 
     async def rejected_ids(self, list_version: int) -> frozenset[str]:
@@ -245,6 +298,7 @@ class FakeBuildStore:
         self._set(
             plan_id,
             cursor=cursor,
+            pause_reason=None,
             checked=plan.checked + checked,
             unclear=plan.unclear + unclear,
             items=plan.items + review,
@@ -326,12 +380,18 @@ class ScriptedJudge:
     verdict: NeedsAttention | None = None
     calls: int = 0
     subjects: list[str] = field(default_factory=list)
+    down_for: set[str] = field(default_factory=set)  # the model fails on mail with these subjects
+    budget_after: int | None = None  # the budget is spent by someone else after this many answers
 
     async def judge(
         self, mail: TrimmedMail, categories: Sequence[ListedCategory], instructions: str
     ) -> Judgement | NeedsAttention:
+        if self.budget_after is not None and self.calls >= self.budget_after:
+            return NeedsAttention("budget")
         self.calls += 1
         self.subjects.append(mail.subject)
+        if mail.subject in self.down_for:
+            raise ModelUnavailable("model unavailable after retries")
         if self.ledger is not None:
             self.ledger.spend(self.cost)
         if self.on_judge is not None:
@@ -366,7 +426,7 @@ class FakeTips:
 class Rig:
     """Everything a build test needs, wired the way the agent will wire it."""
 
-    def __init__(self, *, daily_total: int = DAILY_TOTAL, per_run: int = 100_000) -> None:
+    def __init__(self, *, daily_total: int = DAILY_TOTAL, per_run: int = 100_000, cap: int = PLAN_CAP) -> None:
         """``per_run`` is large unless a test is about the slices of one run."""
         self.clock = FakeClock(START)
         self.gmail = FakeGmail()
@@ -378,6 +438,13 @@ class Rig:
         self.tips = FakeTips(self.telegram)
         self.finance_label = self.gmail.add_label("Finance")
         self.travel_label = self.gmail.add_label("Travel")
+        self.paced_calls: int | None = None  # the calls the pace leaves now; ``None`` when it is no limit
+        self._limits = (per_run, cap)
+        self.restart()
+
+    def restart(self) -> None:
+        """A new process: nothing in memory is left."""
+        per_run, cap = self._limits
         self.build = ResortBuild(
             mailbox=self.mailbox,
             judge=self.judge,
@@ -388,6 +455,7 @@ class Rig:
             now=self.clock,
             pinned=PINNED,
             per_run=per_run,
+            cap=cap,
         )
 
     def request(self, threshold: int = 50) -> ResortRequest:
@@ -396,7 +464,13 @@ class Rig:
 
     async def remaining(self) -> CallsLeft:
         """The budget view the use case reads: what the plan may still spend today."""
-        return CallsLeft(self.ledger.available(), by_pace=False)
+        left = self.ledger.available()
+        if self.paced_calls is None or self.paced_calls - self._paced_spent() >= left:
+            return CallsLeft(left, by_pace=False)
+        return CallsLeft(max(self.paced_calls - self._paced_spent(), 0), by_pace=True)
+
+    def _paced_spent(self) -> int:
+        return self.ledger.spent_today()
 
     async def try_spend(self) -> bool:
         """The scripted judge spends by itself."""

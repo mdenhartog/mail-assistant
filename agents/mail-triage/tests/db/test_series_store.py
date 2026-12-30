@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -23,6 +23,7 @@ from app.db.pg_web_lock import PgWebLock
 from app.usecases.approval_notice import CancelOutcome
 from app.usecases.resort_build import ItemDraft, PlanRecord, ResortRequest
 from tests.db.agent_engine import create_agent_engine
+from tests.db.budget_support import clock_sql
 from tests.db.plan_support import set_apply_config
 from tests.db.resort_support import MAILBOX, OTHER_ID, RUN, close, progress, seed_list
 
@@ -181,6 +182,7 @@ async def test_given_part_1_is_done_when_part_2_starts_then_it_goes_on_at_the_en
     assert (latest.plan_id, latest.part_no) == (second.plan_id, 2)
     assert (second.cursor, second.checked) == ("c-p1-unsure", 0)
     assert (latest.checked, latest.items, latest.auto_items) == (2, 1, 1)  # part 2 alone
+    assert (second.checked_before, latest.checked_before) == (2, 2)
     assert [plan[:3] for plan in await series.plans()][2:] == [("auto", 2, "scheduled"), ("review", 2, "ready")]
     messages = await series.owner.fetch(
         "select i.message_id from categories.plan_item i join categories.plan p on p.id = i.plan_id "
@@ -516,6 +518,9 @@ async def test_given_a_pause_when_it_is_stored_then_the_plan_shows_it_until_the_
     plan = await series.start()
 
     await series.store.record_pause(plan.plan_id, PauseReason.PACE)
+    latest = await series.store.latest_plan()
+    assert latest is not None
+    assert latest.pause_reason is PauseReason.PACE
     assert await series.owner.fetchval("select pause_reason from categories.plan where kind = 'review'") == "pace"
 
     await series.look(plan, "m1")
@@ -561,3 +566,10 @@ async def test_given_a_series_when_its_state_is_read_then_it_covers_every_part_a
     ended = await series.store.series()
     assert ended is not None
     assert ended.ended_by is PauseReason.EXPIRED
+
+
+async def test_given_the_clock_of_the_database_when_the_day_is_read_then_it_is_its_utc_day(series: Series) -> None:
+    await series.owner.execute(clock_sql(datetime(2026, 12, 31, 23, 59, tzinfo=UTC)))
+    assert await series.store.today() == date(2026, 12, 31)
+    await series.owner.execute(clock_sql(datetime(2027, 1, 1, 0, 0, tzinfo=UTC)))
+    assert await series.store.today() == date(2027, 1, 1)

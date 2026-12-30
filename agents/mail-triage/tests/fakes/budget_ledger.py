@@ -22,6 +22,10 @@ class BudgetLedger:
         """What the plan may still spend today, above the reserve (never negative)."""
         return max(0, self._total - self._reserve - self._spent.get(self._clock.today(), 0))
 
+    def spent_today(self) -> int:
+        """The calls the plan spent today."""
+        return self._spent.get(self._clock.today(), 0)
+
     def spend(self, amount: int) -> bool:
         """Spend from the part above the reserve; False (and nothing spent) when it does not fit."""
         if amount > self.available():

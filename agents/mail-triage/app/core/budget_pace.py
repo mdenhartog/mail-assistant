@@ -13,6 +13,7 @@ from typing import Protocol
 BUDGET_RESERVE = 50  # model calls a day that stay for new mail; fixed in code, like the quiet hours
 CALLS_PER_MAIL = 2  # the small model, and the large one when the small one is unsure
 _HOURS_PER_DAY = 24
+_LAST_HOUR = _HOURS_PER_DAY - 1
 
 
 def plan_allowance(limit: int, reserve: int, hour_utc: int, spent_by_plan: int) -> int:
@@ -46,7 +47,7 @@ class Purpose(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class CallsLeft:
-    """The calls a purpose may still spend now, and whether the pace is what limits them."""
+    """The calls a purpose may still spend now, and whether the pace limits them: then more comes later today."""
 
     calls: int
     by_pace: bool
@@ -74,9 +75,12 @@ class CallBudget(Protocol):
 
 
 def calls_left(spend: DaySpend, *, limit: int, floor: int, purpose: Purpose) -> CallsLeft:
-    """What ``purpose`` may still spend: the day's budget above ``floor`` and, for the plan, its paced share."""
+    """What ``purpose`` may still spend: the day's budget above ``floor`` and, for the plan, its paced share.
+
+    In the last hour of the day the share does not grow any more, so what stops the plan then is the budget of the day.
+    """
     by_budget = max(limit - floor - spend.total, 0)
     if purpose is not Purpose.PLAN:
         return CallsLeft(by_budget, by_pace=False)
     by_pace = plan_allowance(limit, floor, spend.hour_utc, spend.by_plan)
-    return CallsLeft(min(by_budget, by_pace), by_pace=by_pace < by_budget)
+    return CallsLeft(min(by_budget, by_pace), by_pace=by_pace < by_budget and spend.hour_utc < _LAST_HOUR)

@@ -193,3 +193,9 @@ def test_given_a_build_stopped_by_budget_or_pace_when_the_next_day_starts_then_t
     reason: PauseReason,
 ) -> None:
     assert decide(replace(SERIES, paused_by=reason), NEXT_DAY) == START
+
+
+def test_given_a_series_that_is_done_when_weeks_pass_then_it_ended_and_never_expires() -> None:
+    done = replace(SERIES, more_mail=False)
+
+    assert decide(done, DAY + timedelta(days=40)) == Decision(Action.END, PauseReason.ENDED)
