@@ -6,7 +6,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from app.core.budget_pace import plan_allowance
+from app.core.budget_pace import BUDGET_RESERVE, CALLS_PER_MAIL, plan_allowance
 
 
 @pytest.mark.parametrize(("hour", "calls"), [(0, 0), (1, 18), (2, 37), (12, 225), (23, 431)])
@@ -30,7 +30,7 @@ def test_given_a_limit_that_only_covers_the_reserve_when_asked_then_the_plan_get
     assert plan_allowance(limit=limit, reserve=50, hour_utc=23, spent_by_plan=0) == 0
 
 
-@pytest.mark.parametrize("hour", [-1, 24])
+@pytest.mark.parametrize("hour", [-1, 24, 25])
 def test_given_an_hour_outside_the_day_when_asked_then_it_is_refused(hour: int) -> None:
     with pytest.raises(ValueError, match="hour"):
         plan_allowance(limit=500, reserve=50, hour_utc=hour, spent_by_plan=0)
@@ -58,3 +58,7 @@ def test_given_a_later_hour_when_asked_then_the_plan_never_gets_less(limit: int,
     now, later = (plan_allowance(limit=limit, reserve=50, hour_utc=h, spent_by_plan=spent) for h in (hour, hour + 1))
 
     assert now <= later
+
+
+def test_given_the_fixed_numbers_when_read_then_new_mail_keeps_50_calls_and_a_mail_costs_at_most_2() -> None:
+    assert (BUDGET_RESERVE, CALLS_PER_MAIL) == (50, 2)
