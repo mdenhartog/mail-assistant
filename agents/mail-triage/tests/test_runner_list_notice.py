@@ -68,6 +68,7 @@ def _runner(steps: Steps, tmp_path: Path, notice: ListNoticeStep) -> Runner:
         list_notice=notice,
         approval_notice=ResortIdle(),
         resort_build=ResortIdle(),
+        series_notice=ResortIdle(),
         resort_apply=ResortIdle(),
         move_back=ResortIdle(),
         list_sync_seconds=60,

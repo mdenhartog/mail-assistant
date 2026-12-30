@@ -12,12 +12,14 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 __all__ = [
+    "MODEL_ATTEMPTS",
     "PLAN_MAX_AGE",
     "DecisionsFrozenError",
     "InvalidTransitionError",
     "ItemEvent",
     "ItemState",
     "ListChange",
+    "ModelFailures",
     "Plan",
     "PlanEvent",
     "PlanKind",
@@ -36,6 +38,7 @@ __all__ = [
 ]
 
 PLAN_MAX_AGE = timedelta(days=14)  # AC-19: a plan that is still ready after this long is discarded
+MODEL_ATTEMPTS = 3  # INT-011, SAC-4: a mail on which the model fails this often is unclear and costs no more calls
 
 
 class PlanState(StrEnum):
@@ -115,6 +118,22 @@ class Plan:
     state: PlanState
     apply_after: datetime | None
     last_activity_at: datetime  # the last decision, or when the plan became ready
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFailures:
+    """How often the model failed on the mail at one position; stored with the plan, so a restart keeps the count."""
+
+    mark: str | None = None  # the cursor of that mail
+    count: int = 0
+
+    def after_failure(self, mark: str) -> ModelFailures:
+        """Count a failure on the mail at ``mark``; another mail starts its own count."""
+        return ModelFailures(mark, self.count + 1 if mark == self.mark else 1)
+
+    def gives_up(self, mark: str) -> bool:
+        """Whether the mail at ``mark`` had all its attempts."""
+        return mark == self.mark and self.count >= MODEL_ATTEMPTS
 
 
 @dataclass(frozen=True, slots=True)

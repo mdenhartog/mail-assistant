@@ -16,6 +16,7 @@ All values come from the environment (`.env` locally, a Kubernetes secret in pro
 | `MODEL_SMALL`, `MODEL_LARGE` | Model ids; never literals in code |
 | `DATABASE_URL` | PostgreSQL connection string of the **runtime role** `mail_triage_runtime` (contains the password) |
 | `POLL_INTERVAL_SECONDS` | Optional; default 60 |
+| `DAILY_MODEL_BUDGET` | Optional; model calls per UTC day, default 500, from 52 (the reserve of 50 for new mail and one mail) to 1000 |
 | `ENVIRONMENT` | Optional; `production` (default), `development` or `test`. Production refuses a `DATABASE_SSL` other than `verify-full` |
 | `DATABASE_SSL` | Optional; `verify-full` (default), `verify-ca`, `require` or `disable`. Also read by the migrate command |
 | `DATABASE_CA_FILE` | Optional; PEM file with the CA of the database certificate; empty uses the system trust store |

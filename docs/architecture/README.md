@@ -39,7 +39,7 @@ that the api can show it without any right on mail data.
 | Retention | Alert content 30 days | ADR-0020 |
 | Retention | Security events 90 days, settings audit 1 year | spec web-settings (proposed, no ADR) |
 | Secrets | Sealed Secrets in the cluster, `.env` locally | ADR-0029, ADR-0017 |
-| Model budget | Daily budget; the catch-up keeps a reserve | ADR-0021 |
+| Model budget | Daily budget of 500 calls in a stored ledger; new mail keeps a reserve of 50 and the plan is paced over the day | ADR-0021, ADR-0062 |
 | Data disclosure | Mail text to Anthropic and summaries to Telegram are accepted | ADR-0018 |
 | Certificate expiry | Alert 14 days ahead | ADR-0037 |
 | Observability | Sentry and Grafana | ADR-0013 (not implemented, see drift) |

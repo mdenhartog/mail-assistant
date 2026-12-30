@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from app.core.budget_pace import BUDGET_RESERVE, CALLS_PER_MAIL
 from app.core.pinned import PinnedSenders
 from app.core.scope import usable_archive_name
 from app.db.engine import DatabaseTls
@@ -90,7 +91,8 @@ class Settings(DatabaseTlsSettings):
     # one run fetches from Gmail.
     refile_report_hour: int = Field(default=6, ge=0, le=23)
     refile_report_cap: int = Field(default=500, ge=1)
-    daily_model_budget: int = Field(default=200, ge=0)  # model calls per day (AC-26)
+    # Model calls per UTC day (ADR-0062): at least the reserve and one mail, at most 1000 so a typing error stays cheap.
+    daily_model_budget: int = Field(default=500, ge=BUDGET_RESERVE + CALLS_PER_MAIL, le=1000)
     alerts_per_hour: int = Field(default=5, ge=1)  # individual alerts per hour before batching (AC-26)
     # Comma separated sender domains, each mail only counted when Gmail shows DMARC pass (AC-39, ADR-0045, ADR-0048).
     # Google's own security mail: pinned to the inbox and alerted. The default is Google's security sender.

@@ -131,7 +131,12 @@ GRANT EXECUTE ON FUNCTION categories.purge_expired() TO mail_triage_runtime;
 -- (not the message id), and asks for a move back; every decision and approval goes through the functions below.
 -- The agent writes plans and items, moves an item through apply with state and reason only (never the decision), and
 -- appends the apply audit. Nobody has DELETE: retention is purge_expired().
-GRANT SELECT ON categories.plan TO web_settings_runtime;
+-- Column by column (INT-011, SAC-16): the cursors, the mail the model failed on and the lease stay with the agent.
+REVOKE SELECT ON categories.plan FROM web_settings_runtime;
+GRANT SELECT (mailbox_id, id, list_version, state, apply_after, checked_count, cap, unclear_count, estimate_total,
+    not_looked_at, created_at, last_activity_at, terminal_at, announced_at, moved_count, kind, request_id, threshold,
+    part_no, pause_reason, more_mail, closed_at, series_ended_at, series_end_reason)
+    ON categories.plan TO web_settings_runtime;
 -- The review page shows the threshold and the delay the approval uses; it only reads them (the agent writes them).
 GRANT SELECT ON categories.apply_config TO web_settings_runtime;
 GRANT SELECT (mailbox_id, plan_id, id, sender_name, sender_address, subject, old_category_id, new_category_id,
@@ -232,3 +237,17 @@ GRANT INSERT (label_wait_minutes, label_protection_days, label_retention_days) O
     TO web_settings_runtime;
 GRANT UPDATE (label_wait_minutes, label_protection_days, label_retention_days) ON settings.schedule
     TO web_settings_runtime;
+
+-- The daily model budget (INT-011, U-daily-budget-partial-plan-02, ADR-0062). The agent reads the count and spends
+-- through the function alone: no runtime role can write a row, so a count cannot be lowered. The api has no right here.
+GRANT SELECT ON categories.model_budget_ledger TO mail_triage_runtime;
+GRANT EXECUTE ON FUNCTION categories.spend_model_calls(text, text, integer, integer, integer) TO mail_triage_runtime;
+GRANT EXECUTE ON FUNCTION categories.utc_now() TO mail_triage_runtime;
+
+-- The parts and the series of a plan (INT-011, U-daily-budget-partial-plan-03, ADR-0063). The number and the start of a
+-- part, the time it closed and the end of the series are the database's: no role has a right to write them. The agent
+-- ends a series through the function alone and records at most one ordinary notice per UTC day.
+GRANT UPDATE (pause_reason, more_mail, fail_count, fail_mark, series_end_announced_at) ON categories.plan
+    TO mail_triage_runtime;
+GRANT EXECUTE ON FUNCTION categories.end_series(text, uuid, text) TO mail_triage_runtime;
+GRANT SELECT, INSERT (mailbox_id) ON categories.notice_day TO mail_triage_runtime;

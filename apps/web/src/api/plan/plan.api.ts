@@ -7,6 +7,7 @@ import type {
   GroupRef,
   ItemFilter,
   MoveBackResult,
+  PauseReason,
   PlanFailure,
   PlanItemsPage,
   PlanView,
@@ -75,6 +76,25 @@ function hasApplySettings(value: Record<string, unknown>): boolean {
   return isNumberOrNull(value["applyThreshold"]) && isNumberOrNull(value["applyDelayMinutes"]) && isLastPlan(value["lastPlan"]);
 }
 
+const PAUSE_REASONS: readonly string[] = [
+  "budget",
+  "pace",
+  "waiting_for_part",
+  "cursor_lost",
+  "expired",
+  "ended",
+] satisfies PauseReason[];
+
+function hasSeries(value: Record<string, unknown>): boolean {
+  const reason = value["pauseReason"];
+  return (
+    isNumberOrNull(value["part"]) &&
+    isNumberAt(value, "seriesChecked") &&
+    isNumberOrNull(value["seriesEstimate"]) &&
+    (reason === null || (typeof reason === "string" && PAUSE_REASONS.includes(reason)))
+  );
+}
+
 function isPlan(value: unknown): value is PlanView {
   return (
     isRecord(value) &&
@@ -82,6 +102,7 @@ function isPlan(value: unknown): value is PlanView {
     isProgress(value["progress"]) &&
     isCounts(value["counts"]) &&
     hasApplySettings(value) &&
+    hasSeries(value) &&
     allOf(value["groups"], isGroup)
   );
 }

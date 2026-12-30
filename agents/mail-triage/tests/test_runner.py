@@ -188,6 +188,7 @@ def runner(  # noqa: PLR0913 - every part of the runner is a keyword here
             list_notice=ListNoticeIdle(),
             approval_notice=ResortIdle(),
             resort_build=ResortIdle(),
+            series_notice=ResortIdle(),
             resort_apply=ResortIdle(),
             move_back=ResortIdle(),
             list_sync_seconds=60,

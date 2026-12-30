@@ -8,11 +8,12 @@ from typing import Any
 import httpx
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.budget_pace import BUDGET_RESERVE, Purpose
 from app.db.engine import DatabaseTls, make_engine
+from app.db.pg_budget import PgCallBudget
 from app.db.pg_list_sync import PgLabelBook
 from app.db.pg_policy_source import PgPolicySource
 from app.settings import load_settings
-from app.usecases.catchup import BUDGET_RESERVE
 from app.usecases.settings_dialog import SettingsDialog
 from app.usecases.web_notice_actions import WebNoticeActions
 from app.wiring import build_runner
@@ -118,9 +119,21 @@ def test_given_the_wiring_when_built_then_the_resort_parts_hold_no_archive_label
         assert "_archive" not in vars(part)
 
 
-def test_given_the_wiring_when_built_then_the_tip_call_spends_from_the_one_daily_budget_above_the_reserve() -> None:
-    build = _runner()._resort_build
-    model = vars(vars(build)["_tips"])["_model"]
+def test_given_the_wiring_when_built_then_each_part_spends_from_the_one_stored_budget_for_its_own_purpose() -> None:
+    runner = _runner()
+    build = vars(runner._resort_build)
+    pipeline, catchup = vars(runner._pipeline), vars(runner._catchup)
+    tips = vars(build["_tips"])["_model"]
+    spenders = {
+        "judge of new mail": (vars(vars(pipeline["_judge"])["_poster"])["_budget"], Purpose.NEW_MAIL, 0),
+        "urgency": (vars(vars(pipeline["_urgency"])["_poster"])["_budget"], Purpose.NEW_MAIL, BUDGET_RESERVE),
+        "judge of old mail": (vars(vars(catchup["_judge"])["_poster"])["_budget"], Purpose.CATCH_UP, BUDGET_RESERVE),
+        "catch-up": (catchup["_budget"], Purpose.CATCH_UP, BUDGET_RESERVE),
+        "judge of the plan": (vars(vars(build["_judge"])["_poster"])["_budget"], Purpose.PLAN, BUDGET_RESERVE),
+        "tips": (vars(vars(tips)["_poster"])["_budget"], Purpose.PLAN, BUDGET_RESERVE),
+        "plan": (build["_budget"], Purpose.PLAN, BUDGET_RESERVE),
+    }
 
-    assert vars(model)["_budget"] is vars(build)["_budget"]
-    assert vars(model)["_reserve"] == BUDGET_RESERVE
+    for name, (budget, purpose, floor) in spenders.items():
+        assert isinstance(budget, PgCallBudget), name
+        assert (vars(budget)["_purpose"], vars(budget)["_floor"], vars(budget)["_limit"]) == (purpose, floor, 500), name

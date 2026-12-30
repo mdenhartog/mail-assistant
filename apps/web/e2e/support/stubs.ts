@@ -210,6 +210,10 @@ export const PLAN = {
   lastPlan: null,
   threshold: 80,
   auto: { moved: 5, scheduled: 12, skipped: 1 },
+  part: null,
+  seriesChecked: 0,
+  seriesEstimate: null,
+  pauseReason: null,
 } as const;
 
 /** `GET /api/plan` while no plan is open. */
@@ -271,11 +275,11 @@ function tableOf(given: Handlers): [Endpoint, string, string, Handler][] {
     },
     postDecision: reply(200, { changed: 20 }),
     postApprove: reply(200, { state: "scheduled", applyAfter: "2026-11-15T14:20:00Z" }),
-    postMoveBack: reply(200, { processed: false }),
+    postMoveBack: reply(200, { planId: PLAN.id, processed: false }),
     getRename: reply(200, NO_RENAME),
     getDeleted: reply(200, { retentionDays: 30, items: [] }),
-    postRenameConfirmation: reply(201, { confirmationId: "5b0c1c2e-1b1e-4c52-9d0e-0a6a1b1c00cc" }),
-    postRenameRestore: reply(201, { requestId: "5b0c1c2e-1b1e-4c52-9d0e-0a6a1b1c00dd" }),
+    postRenameConfirmation: reply(200, { confirmationId: "5b0c1c2e-1b1e-4c52-9d0e-0a6a1b1c00cc" }),
+    postRenameRestore: reply(200, { requestId: "5b0c1c2e-1b1e-4c52-9d0e-0a6a1b1c00dd" }),
     ...given,
   };
   return [
@@ -305,6 +309,11 @@ function tableOf(given: Handlers): [Endpoint, string, string, Handler][] {
     ["postRenameConfirmation", "/api/label-rename/confirmation", "POST", own.postRenameConfirmation],
     ["postRenameRestore", "/api/label-rename/restore", "POST", own.postRenameRestore],
   ];
+}
+
+/** Every endpoint with its path, method and default answer, for the contract test. */
+export function defaultStubs(): [Endpoint, string, string, Handler][] {
+  return tableOf({});
 }
 
 /** A path matches exactly, or segment by segment where the stub path has `:id`. */

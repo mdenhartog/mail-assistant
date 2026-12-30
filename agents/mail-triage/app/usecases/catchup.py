@@ -18,6 +18,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Protocol
 
 from app.adapters.judge_anthropic import ModelUnavailable, trim_mail
+from app.core.budget_pace import CALLS_PER_MAIL
 from app.core.judgement import NeedsAttention
 from app.core.mail_errors import LabelWritesHeld
 from app.core.scope import Scope
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
 
     from app.adapters.gmail_read import FetchedMail
     from app.adapters.judge_anthropic import TrimmedMail
+    from app.core.budget_pace import CallBudget
     from app.core.judgement import Judgement, JudgingList, ListedCategory
     from app.core.managed import ManagedLabel
     from app.core.pinned import PinnedSenders
@@ -48,8 +50,6 @@ logger = logging.getLogger(__name__)
 
 BACKLOG_ALERT_LIMIT = 5  # alerts the whole catch-up may create; urgent mail beyond it goes to the daily overview
 RUN_LIMIT = 20  # mails per run, so one run stays short and the minute cycle keeps serving new mail and Telegram
-BUDGET_RESERVE = 50  # model calls a day that stay for new mail (of the 200); fixed in code, like the quiet hours
-CALLS_PER_MAIL = 2  # the small model, and the large one when the small one is unsure
 INBOX = "INBOX"
 UNREAD = "UNREAD"
 
@@ -138,14 +138,6 @@ class CatchUpStore(Protocol):
         ...
 
 
-class BudgetView(Protocol):
-    """A read-only look at today's model budget."""
-
-    def remaining(self) -> int:
-        """Calls left today."""
-        ...
-
-
 class CatchUp:
     """Works through the old unread mail, a few at a time, and finishes once."""
 
@@ -155,13 +147,13 @@ class CatchUp:
         judge: CatchUpJudge,
         store: CatchUpStore,
         notifier: FailureNotifier,
-        budget: BudgetView,
+        budget: CallBudget,
         now: Callable[[], datetime],
         policy: PolicySource,
         pinned: PinnedSenders,
         labels: LabelBook,
     ) -> None:
-        """Wire the ports, the budget view, the clock, the policy source, the security domains and the labels."""
+        """Wire the ports, the budget, the clock, the policy source, the security domains and the labels."""
         self._labels = labels
         self._pinned = pinned
         self._mail = mailbox
@@ -189,7 +181,7 @@ class CatchUp:
             return summary
         processed = 0
         for message_id in ids:
-            if processed >= RUN_LIMIT or self._budget.remaining() < BUDGET_RESERVE + CALLS_PER_MAIL:
+            if processed >= RUN_LIMIT or (await self._budget.remaining()).calls < CALLS_PER_MAIL:
                 return summary  # the rest waits: for the next run, or for tomorrow's budget
             step = await self._step(message_id, summary)
             if step is _Step.STOP:

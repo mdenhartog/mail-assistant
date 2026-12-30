@@ -57,6 +57,14 @@ class Build:
         return BuildResult(BuildStatus.IDLE)
 
 
+class Notice:
+    def __init__(self, steps: Steps) -> None:
+        self.steps = steps
+
+    async def run_once(self) -> None:
+        await self.steps.step("series_notice")
+
+
 class Apply:
     def __init__(self, steps: Steps) -> None:
         self.steps = steps
@@ -103,6 +111,7 @@ def _runner(
         list_notice=ListNoticeIdle(),
         approval_notice=announce or Announce(steps),
         resort_build=Build(steps),
+        series_notice=Notice(steps),
         resort_apply=Apply(steps),
         move_back=Back(steps),
         list_sync_seconds=60,
@@ -123,7 +132,8 @@ async def test_given_a_cycle_when_it_runs_then_build_apply_and_move_back_run_in_
     await _runner(steps, tmp_path, Clock()).mail_cycle()
 
     calls = steps.calls
-    assert calls.index("catchup") < calls.index("resort_build") < calls.index("resort_apply")
+    assert calls.index("catchup") < calls.index("resort_build") < calls.index("series_notice")
+    assert calls.index("series_notice") < calls.index("resort_apply")
     assert calls.index("resort_apply") < calls.index("move_back") < calls.index("deliver")
 
 
@@ -139,7 +149,7 @@ async def test_given_a_cycle_when_it_runs_then_the_approval_notice_runs_with_the
     assert steps.calls.index("approval_notice") < steps.calls.index("web_notice")
 
 
-@pytest.mark.parametrize("broken", ["resort_build", "resort_apply", "move_back", "approval_notice"])
+@pytest.mark.parametrize("broken", ["resort_build", "series_notice", "resort_apply", "move_back", "approval_notice"])
 async def test_given_one_step_fails_when_a_cycle_runs_then_the_others_go_on_and_only_the_type_is_logged(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, broken: str
 ) -> None:

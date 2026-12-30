@@ -229,6 +229,27 @@ The web app has no Cancel button: you can only cancel from Telegram.
 
 If an upload or a rename removes a category that a waiting plan moves mail into, the plan is cancelled and Telegram says so; mail that already moved stays where it is. When you save your list while a plan is waiting or running, that plan finishes; a review that is still waiting is replaced.
 
+### When the work takes several days
+
+The assistant makes at most 500 model calls a day and shares them between new mail and your old mail, so a large mailbox is done in parts, often one a day:
+
+- When the calls for the day are used, the mails checked so far become **one part**. Its sure mails move on their own and the rest waits in Review moves, as above. Telegram says for example "Sort again, part 1 is ready: 225 mails checked. 180 move on their own after the wait (you can cancel before then), 40 wait for your review in the web app. 5 unclear, 0 not looked at. More mail waits: the rest continues after this part is done." You get at most one such message a day; the notice of mail that moves on its own always comes.
+- **The next part starts on a later day, and only when you have finished the part before it.** When you want nothing of a part to move, keep every mail in place and select **Finish this review**.
+- The page **Review moves** shows the part and the total, for example "Part 2, 340 mails checked over all parts.", and says why it waits:
+
+| The page says | What it means |
+| --- | --- |
+| "Paused: the daily budget is used. It continues tomorrow." | The calls for today are used. A new day starts at midnight UTC. |
+| "Paused: the agent spreads the work over the day. It continues in a few hours." | Your old mail may use only its share of the calls so far, so that new mail keeps enough. |
+| "The next part waits until you have finished part 1." | Approve or keep the mails of that part, or wait until its move is done. |
+| "The place where this part ended is gone, so no further part comes. You can sort again after this one." | The assistant cannot find where it stopped. Finish this part and press the button again. |
+| "This series ended because it was open for 14 days." | Everything that belongs to one press of the button has to be done within 14 days. Press the button again for the rest. |
+| "This series ended." | You stopped it, your list changed, or the maximum of 5 000 mails was reached. |
+
+**To stop everything**, press Cancel, Move back or Lock in the message of any part, or save a change to your list: no further part starts. A part that already has its own message is cancelled in that message. When mail was still left, Telegram says that the series has ended.
+
+A mail on which the model fails three times is counted as unclear and stays where it is, so that it cannot hold up the rest.
+
 ### Review moves with tips
 
 The mail that waits is on the page **Review moves**:
@@ -240,7 +261,7 @@ The mail that waits is on the page **Review moves**:
 
 ### When the button is refused
 
-- **A plan is open.** While a plan is being prepared, waiting or running, the button is disabled and the page says "A plan is open. Wait until it has been applied or cancelled." with a link to Review moves. When the assistant refuses the request you read "A plan is already open or being prepared. Wait until it has been applied or cancelled."
+- **A plan is open.** While a plan is being prepared, waiting or running, the button is disabled and the page says "A plan is open. Wait until it has been applied or cancelled." with a link to Review moves. When the assistant refuses the request you read "A plan is still open, or its next part has yet to come. Wait until it is finished or cancelled."
 - **Too many requests.** One session may ask as often per hour as it may save the list (10 by default): "Too many requests. Wait a minute and try again."
 - **Not sent.** "Could not send your request. Check your connection and try again." Nothing was stored.
 - **Sent twice.** A second request while the first is not yet a plan is refused, so nothing is stored twice.

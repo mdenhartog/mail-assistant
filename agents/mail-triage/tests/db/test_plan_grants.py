@@ -73,16 +73,52 @@ PLAN_AGENT_UPDATE = frozenset(  # never ``apply_after`` or ``list_version``: onl
         "apply_run_id",
         "apply_lease_until",
         "announced_at",
+        # INT-011 (U-daily-budget-partial-plan-03): never the part number, the start cursor or the end of the series
+        "pause_reason",
+        "more_mail",
+        "fail_count",
+        "fail_mark",
+        "series_end_announced_at",
+    }
+)
+PLAN_API_COLUMNS = frozenset(  # every column but the cursors, the failed mail and the lease (INT-011, SAC-16)
+    {
+        "mailbox_id",
+        "id",
+        "list_version",
+        "state",
+        "apply_after",
+        "checked_count",
+        "cap",
+        "unclear_count",
+        "estimate_total",
+        "not_looked_at",
+        "created_at",
+        "last_activity_at",
+        "terminal_at",
+        "announced_at",
+        "moved_count",
+        "kind",
+        "request_id",
+        "threshold",
+        "part_no",
+        "pause_reason",
+        "more_mail",
+        "closed_at",
+        "series_ended_at",
+        "series_end_reason",
     }
 )
 # table -> role -> (select, insert, update) columns; ALL means every column
 MATRIX: dict[str, dict[str, tuple[frozenset[str] | str, frozenset[str] | str, frozenset[str] | str]]] = {
-    "plan": {"api": (ALL, NONE, NONE), "agent": (ALL, PLAN_AGENT_INSERT, PLAN_AGENT_UPDATE)},
+    "notice_day": {"api": (NONE, NONE, NONE), "agent": (ALL, frozenset({"mailbox_id"}), NONE)},
+    "plan": {"api": (PLAN_API_COLUMNS, NONE, NONE), "agent": (ALL, PLAN_AGENT_INSERT, PLAN_AGENT_UPDATE)},
     "plan_item": {
         "api": (ITEM_API_COLUMNS, NONE, NONE),
         "agent": (ALL, ITEM_AGENT_INSERT, frozenset({"state", "reason", "attempts", "tip"})),
     },
     "resort_request": {"api": (ALL, NONE, NONE), "agent": (ALL, NONE, NONE)},  # written by request_resort alone
+    "model_budget_ledger": {"api": (NONE, NONE, NONE), "agent": (ALL, NONE, NONE)},  # spend_model_calls writes
     "plan_decision": {"api": (NONE, NONE, NONE), "agent": (ALL, NONE, NONE)},
     "plan_approval": {"api": (NONE, NONE, NONE), "agent": (ALL, NONE, NONE)},
     "apply_audit": {

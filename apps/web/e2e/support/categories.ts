@@ -109,7 +109,7 @@ function sortAgainStates(): UiState[] {
     state("categories: sort again, request refused", async (page) => {
       await toLoaded(page, { postResort: reply(409) });
       await page.getByRole("button", { name: "Sort everything again" }).click();
-      await expect(page.getByText(/already open or being prepared/)).toBeVisible();
+      await expect(page.getByText(/next part has yet to come/)).toBeVisible();
     }),
     state("categories: archive label refused", async (page) => {
       const problem = { type: "about:blank", title: "Unprocessable content", status: 422, problems: [{ rule: "setting_name_system_label", field: "archive_label", index: null, position: null, otherIndex: null }] };

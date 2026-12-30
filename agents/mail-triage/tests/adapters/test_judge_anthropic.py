@@ -13,7 +13,6 @@ from pydantic import SecretStr
 
 from app.adapters.judge_anthropic import (
     AnthropicJudge,
-    DailyBudget,
     ModelUnavailable,
     TrimmedMail,
     trim_mail,
@@ -27,6 +26,7 @@ from app.core.judgement import (
     resolve,
 )
 from category_policy import DESCRIPTION_MAX, LABEL_MAX
+from tests.fakes.memory_budget import MemoryBudget
 
 FINANCE_ID = "00000000-0000-0000-0000-00000000000a"
 LIST = (
@@ -37,7 +37,6 @@ KEY = "sk-ant-test-0123456789"
 SMALL = "small-model-id"
 LARGE = "large-model-id"
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "injection"
-TODAY = "2026-11-08"
 
 
 def verdict(**changes: object) -> dict[str, object]:
@@ -98,7 +97,7 @@ class Scripted:
 def make_judge(
     model: Scripted,
     *,
-    budget: DailyBudget | None = None,
+    budget: MemoryBudget | None = None,
     attempts: int = 3,
     sleeps: list[float] | None = None,
 ) -> AnthropicJudge:
@@ -111,7 +110,7 @@ def make_judge(
         api_key=SecretStr(KEY),
         small_model=SMALL,
         large_model=LARGE,
-        budget=budget or DailyBudget(limit=100, today=lambda: TODAY),
+        budget=budget or MemoryBudget(100),
         max_attempts=attempts,
         sleep=sleep,
     )
@@ -288,7 +287,7 @@ async def test_given_a_confident_small_model_when_judged_then_the_large_model_is
 
 async def test_given_the_daily_budget_is_used_up_when_a_mail_arrives_then_no_call_is_made() -> None:
     model = Scripted(reply(verdict()))
-    judge = make_judge(model, budget=DailyBudget(limit=0, today=lambda: TODAY))
+    judge = make_judge(model, budget=MemoryBudget(0))
 
     result = await judge.judge(MAIL, LIST, "")
 
@@ -298,22 +297,12 @@ async def test_given_the_daily_budget_is_used_up_when_a_mail_arrives_then_no_cal
 
 async def test_given_the_budget_runs_out_before_escalation_then_the_small_result_is_kept() -> None:
     model = Scripted(reply(verdict(confidence=0.3)))
-    judge = make_judge(model, budget=DailyBudget(limit=1, today=lambda: TODAY))
+    judge = make_judge(model, budget=MemoryBudget(1))
 
     result = await judge.judge(MAIL, LIST, "")
 
     assert isinstance(result, Judgement)
     assert len(model.requests) == 1
-
-
-def test_given_a_new_day_when_the_budget_is_asked_then_it_starts_again() -> None:
-    day = [TODAY]
-    budget = DailyBudget(limit=1, today=lambda: day[0])
-
-    assert budget.try_spend() is True
-    assert budget.try_spend() is False
-    day[0] = "2026-11-09"
-    assert budget.try_spend() is True
 
 
 @pytest.mark.parametrize(
@@ -378,35 +367,6 @@ def test_given_the_source_when_scanned_then_no_model_id_is_hard_coded() -> None:
     source = Path("app/adapters/judge_anthropic.py").read_text(encoding="utf-8")
 
     assert "claude-" not in source
-
-
-def test_given_calls_spent_when_remaining_is_read_then_it_counts_down_without_spending() -> None:
-    budget = DailyBudget(limit=5, today=lambda: TODAY)
-    assert all(budget.try_spend() for _ in range(2))
-
-    assert budget.remaining() == 3
-    assert budget.remaining() == 3  # reading does not spend
-
-
-def test_given_the_budget_is_used_up_when_remaining_is_read_then_it_is_zero() -> None:
-    budget = DailyBudget(limit=1, today=lambda: TODAY)
-    assert budget.try_spend()
-    assert not budget.try_spend()
-
-    assert budget.remaining() == 0
-
-
-def test_given_the_day_rolls_over_at_utc_midnight_when_remaining_is_read_then_the_limit_is_fresh() -> None:
-    day = ["2026-11-08"]
-    budget = DailyBudget(limit=4, today=lambda: day[0])
-    assert all(budget.try_spend() for _ in range(3))
-    assert budget.remaining() == 1
-
-    day[0] = "2026-11-09"
-
-    assert budget.remaining() == 4
-    assert budget.try_spend()
-    assert budget.remaining() == 3
 
 
 # ---- the answer is the text block, wherever it stands (found on the first real run of INT-003) ----------------------

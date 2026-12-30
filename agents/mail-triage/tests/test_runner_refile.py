@@ -76,6 +76,7 @@ def _runner(steps: Steps, tmp_path: Path, clock: Clock, hour: int = HOUR) -> Run
         list_notice=ListNoticeIdle(),
         approval_notice=ResortIdle(),
         resort_build=ResortIdle(),
+        series_notice=ResortIdle(),
         resort_apply=ResortIdle(),
         move_back=ResortIdle(),
         refile_report=Report(steps),

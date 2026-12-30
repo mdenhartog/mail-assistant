@@ -1,7 +1,8 @@
 ---
 feature: daily-budget-partial-plan
 intent: INT-011
-status: approved
+status: done
+docs: docs/user-guide/label-structure.md
 revision: 2 (phase 2 threat model: D3, D7, D8 changed and D9 to D13 added)
 date: 2026-11-26
 approved: 2026-11-26 (revision 2, the user, phase 2 gate; revision 1 approved the same day at the phase 1 gate)
@@ -72,7 +73,7 @@ The user, with one mailbox and one agent.
 | D10 | **Pacing.** Until hour `h` of the UTC day the plan may spend at most `(limit - reserve) * h / 24` calls of the day, so new mail keeps enough calls through the day. The exact rule is decided in phase 3 (ADR); the criterion is that a plan running just after midnight leaves enough for the day's new mail. | Threat T-05. |
 | D11 | While a series is unfinished, a new "Sort again" request is refused with 409 and a plain message. | Threat T-09: a new request between parts would pay again. |
 | D12 | A mail on which the model fails 3 times (refusal or time-out) is recorded as unclear and the series goes on past it. Every attempt that reaches the model provider counts as a call. | Threat T-03, T-02. |
-| D13 | The series position is an internalDate and message id mark; it never restarts at the top of the mailbox. When the position cannot be found, the series pauses with the reason `cursor_lost`. | Threat T-08. |
+| D13 | The series position is an internalDate and message id mark; it never restarts at the top of the mailbox. When the position cannot be found, the part closes with the reason `cursor_lost` and the series ends by itself, so that the user can ask again at once (changed in phase 6: a pause without a way out would block Sort again for up to 14 days). | Threat T-08. |
 
 ## Acceptance criteria
 

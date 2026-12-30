@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from app.adapters.gmail_read import FetchedMail
+    from app.core.resort_series import PauseReason
 
 NEWSLETTER = "00000000-0000-0000-0000-0000000000e1"  # an extra-label category of the apply tests
 RECEIPT = "00000000-0000-0000-0000-0000000000e2"
@@ -86,6 +87,7 @@ class FakeApplyStore:
         self.plans: dict[uuid.UUID, PlanRow] = {}
         self.intents: dict[tuple[uuid.UUID, str], AuditMove] = {}
         self.restores: list[tuple[uuid.UUID, AuditMove, str]] = []
+        self.ended: list[tuple[uuid.UUID, PauseReason]] = []  # the plans whose series was ended, and why
         self.requests: dict[uuid.UUID, MoveBackJob] = {}
         self.processed: set[uuid.UUID] = set()
         self.request_lease: dict[uuid.UUID, tuple[str, datetime]] = {}
@@ -125,7 +127,7 @@ class FakeApplyStore:
             return True
         return False
 
-    async def begin_batch(self, plan_id: uuid.UUID, run_id: str) -> bool:
+    async def hold_apply(self, plan_id: uuid.UUID, run_id: str) -> bool:
         row = self.plans[plan_id]
         if row.due.state is not PlanState.APPLYING or row.lease_owner != run_id:
             return False
@@ -218,6 +220,10 @@ class FakeApplyStore:
             return False
         self.request_lease[plan_id] = (run_id, now + LEASE)
         return True
+
+    async def end_series(self, plan_id: uuid.UUID, reason: PauseReason) -> bool:
+        self.ended.append((plan_id, reason))
+        return len(self.ended) == 1
 
     async def renew_request(self, plan_id: uuid.UUID, run_id: str) -> bool:
         held = self.request_lease.get(plan_id)

@@ -20,7 +20,7 @@ from app.db.pg_resort import PgApplyStore, PgBuildStore
 from app.usecases.resort_apply import AuditMove
 from app.usecases.resort_build import ItemDraft, ResortRequest
 from tests.db.plan_support import set_apply_config
-from tests.db.resort_support import MAILBOX, OTHER_ID, agent_sessions, seed_list
+from tests.db.resort_support import MAILBOX, OTHER_ID, agent_sessions, close, progress, seed_list, sent
 
 if TYPE_CHECKING:
     import asyncpg
@@ -59,7 +59,7 @@ async def _request(owner: asyncpg.Connection, threshold: int) -> ResortRequest:
 async def _started(store: PgBuildStore, owner: asyncpg.Connection, threshold: int = 80) -> tuple[uuid.UUID, str]:
     category = (await seed_list(owner, ["Finance"]))[0]
     await set_apply_config(owner, MAILBOX, threshold=1000, delay_minutes=15)
-    plan = await store.start_plan(await _request(owner, threshold), 1, CAP)
+    plan = await store.start_plan(await _request(owner, threshold), 1, CAP, part_no=1)
     assert plan is not None
     return plan.plan_id, category
 
@@ -67,8 +67,14 @@ async def _started(store: PgBuildStore, owner: asyncpg.Connection, threshold: in
 async def _write(  # noqa: PLR0913, PLR0917 - a test helper that names one item
     store: PgBuildStore, plan_id: uuid.UUID, category: str, message_id: str, confidence: int, kind: PlanKind
 ) -> None:
-    assert await store.record_progress(
-        plan_id, item=_draft(message_id, category, confidence), kind=kind, cursor=message_id, checked=1, unclear=0
+    assert await progress(
+        store,
+        plan_id,
+        item=_draft(message_id, category, confidence),
+        kind=kind,
+        cursor=message_id,
+        checked=1,
+        unclear=0,
     )
 
 
@@ -122,7 +128,7 @@ async def test_given_a_finished_build_when_completed_then_the_auto_plan_is_appro
     await _write(store, plan_id, category, "m1", 95, PlanKind.AUTO)
     await _write(store, plan_id, category, "m2", 60, PlanKind.REVIEW)
 
-    assert await store.complete_build(plan_id, not_looked_at=0)
+    assert await close(store, plan_id, not_looked_at=0)
 
     plans = await _plans(cat_owner)
     assert (plans["auto"]["state"], plans["review"]["state"]) == ("scheduled", "ready")
@@ -135,7 +141,7 @@ async def test_given_a_finished_build_when_completed_then_the_auto_plan_is_appro
         ("review", "pending", "user"),
     }  # nothing below the threshold is approved
     assert await cat_owner.fetchval("select count(*) from categories.plan_approval") == 1
-    assert not await store.complete_build(plan_id, not_looked_at=0)  # a second caller does nothing
+    assert not await close(store, plan_id, not_looked_at=0)  # a second caller does nothing
 
 
 async def test_given_a_build_without_an_auto_item_when_completed_then_the_empty_auto_plan_is_dropped(
@@ -145,7 +151,7 @@ async def test_given_a_build_without_an_auto_item_when_completed_then_the_empty_
     plan_id, category = await _started(store, cat_owner, 90)
     await _write(store, plan_id, category, "m1", 60, PlanKind.REVIEW)
 
-    assert await store.complete_build(plan_id, not_looked_at=0)
+    assert await close(store, plan_id, not_looked_at=0)
 
     plans = await _plans(cat_owner)
     assert (plans["auto"]["state"], plans["review"]["state"]) == ("replaced", "ready")
@@ -163,7 +169,7 @@ async def test_given_a_plan_under_construction_when_replaced_then_both_plans_go_
 
     assert {p["state"] for p in (await _plans(cat_owner)).values()} == {"replaced"}
     assert await cat_owner.fetchval("select count(*) from categories.plan_item") == 0
-    assert not await store.record_progress(plan_id, item=None, kind=PlanKind.REVIEW, cursor="c", checked=1, unclear=0)
+    assert not await progress(store, plan_id, item=None, kind=PlanKind.REVIEW, cursor="c", checked=1, unclear=0)
 
 
 async def test_given_a_scheduled_auto_plan_when_the_review_plan_is_replaced_then_the_auto_plan_stays(
@@ -172,7 +178,8 @@ async def test_given_a_scheduled_auto_plan_when_the_review_plan_is_replaced_then
     store = PgBuildStore(agent_sessions, MAILBOX)
     plan_id, category = await _started(store, cat_owner)
     await _write(store, plan_id, category, "m1", 95, PlanKind.AUTO)
-    await store.complete_build(plan_id, not_looked_at=0)
+    await _write(store, plan_id, category, "m2", 60, PlanKind.REVIEW)
+    await close(store, plan_id, not_looked_at=0)
 
     assert await store.replace_plan(plan_id)  # a list save replaces the pending review plan
 
@@ -194,7 +201,7 @@ async def test_given_earlier_approvals_when_the_system_approves_then_it_counts_t
     )
     await _write(store, plan_id, category, "m1", 95, PlanKind.AUTO)
 
-    await store.complete_build(plan_id, not_looked_at=0)  # 2 + 1 > 2: the wait applies
+    await close(store, plan_id, not_looked_at=0)  # 2 + 1 > 2: the wait applies
 
     after = await cat_owner.fetchval("select apply_after - now() from categories.plan where kind = 'auto'")
     assert isinstance(after, timedelta)
@@ -212,7 +219,7 @@ async def test_given_a_delayed_system_plan_when_announced_then_the_notice_knows_
     await _write(store, plan_id, category, "m1", 95, PlanKind.AUTO)
     await _write(store, plan_id, category, "m2", 99, PlanKind.AUTO)
     await _write(store, plan_id, category, "m3", 60, PlanKind.REVIEW)
-    await store.complete_build(plan_id, not_looked_at=0)  # 2 > 1: delayed
+    await close(store, plan_id, not_looked_at=0)  # 2 > 1: delayed
 
     [announced] = await PgApprovalStore(agent_sessions, MAILBOX).unannounced()
 
@@ -228,7 +235,7 @@ async def test_given_a_high_apply_limit_when_the_system_approves_then_the_plan_s
     approvals = PgApprovalStore(agent_sessions, MAILBOX)
     applies = PgApplyStore(agent_sessions, MAILBOX)
 
-    await store.complete_build(plan_id, not_looked_at=0)
+    await close(store, plan_id, not_looked_at=0)
 
     after = await cat_owner.fetchval("select apply_after - now() from categories.plan where kind = 'auto'")
     assert isinstance(after, timedelta)
@@ -237,7 +244,7 @@ async def test_given_a_high_apply_limit_when_the_system_approves_then_the_plan_s
     assert announced.kind is PlanKind.AUTO
     auto_id = announced.plan_id
     assert not await applies.claim(auto_id, "run-1")  # no notice yet: nobody could cancel
-    await approvals.mark_announced(auto_id)
+    assert await approvals.announce(auto_id, sent)
     assert not await applies.claim(auto_id, "run-1")  # announced, but not due
     await cat_owner.execute(
         "update categories.plan set apply_after = now() - interval '1 second' where id = $1", auto_id
@@ -253,7 +260,7 @@ async def test_given_a_zero_delay_when_the_system_approves_then_the_plan_waits_a
     await set_apply_config(cat_owner, MAILBOX, threshold=1000, delay_minutes=0)
     await _write(store, plan_id, category, "m1", 95, PlanKind.AUTO)
 
-    await store.complete_build(plan_id, not_looked_at=0)
+    await close(store, plan_id, not_looked_at=0)
 
     after = await cat_owner.fetchval("select apply_after - now() from categories.plan where kind = 'auto'")
     assert isinstance(after, timedelta)
@@ -266,10 +273,10 @@ async def test_given_a_system_approval_when_it_is_applied_then_approval_and_audi
     store = PgBuildStore(agent_sessions, MAILBOX)
     plan_id, category = await _started(store, cat_owner, 80)
     await _write(store, plan_id, category, "m1", 95, PlanKind.AUTO)
-    await store.complete_build(plan_id, not_looked_at=0)
+    await close(store, plan_id, not_looked_at=0)
     auto_id = uuid.UUID(str(await cat_owner.fetchval("select id from categories.plan where kind = 'auto'")))
     applies = PgApplyStore(agent_sessions, MAILBOX)
-    await PgApprovalStore(agent_sessions, MAILBOX).mark_announced(auto_id)
+    assert await PgApprovalStore(agent_sessions, MAILBOX).announce(auto_id, sent)
     await cat_owner.execute(
         "update categories.plan set apply_after = now() - interval '1 second' where id = $1", auto_id
     )
@@ -303,7 +310,7 @@ async def test_given_a_completed_build_when_the_system_approval_is_read_then_one
     plan_id, category = await _started(store, cat_owner, 80)
     await _write(store, plan_id, category, "m1", 95, PlanKind.AUTO)
     await _write(store, plan_id, category, "m2", 82, PlanKind.AUTO)
-    await store.complete_build(plan_id, not_looked_at=0)
+    await close(store, plan_id, not_looked_at=0)
 
     record = await cat_owner.fetchrow(
         "select a.channel, a.actor_digest, a.approved_count, p.threshold, p.kind, "

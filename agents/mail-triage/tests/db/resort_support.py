@@ -23,7 +23,13 @@ if TYPE_CHECKING:
 
     import asyncpg
 
+    from app.core.resort_plan import PlanKind
+    from app.core.resort_series import PauseReason
+    from app.db.pg_resort import PgBuildStore
+    from app.usecases.resort_build import ItemDraft
+
 MAILBOX = "mb1"
+RUN = "run-1"  # the run that holds the build in a test about something else
 
 
 @pytest.fixture
@@ -55,4 +61,39 @@ async def seed_approval(owner: asyncpg.Connection, plan_id: uuid.UUID, channel: 
     )
 
 
-__all__ = ["MAILBOX", "OTHER_ID", "agent_sessions", "seed_approval", "seed_list"]
+async def sent() -> None:
+    """Telegram took the notice."""
+
+
+async def _cursor(store: PgBuildStore) -> str | None:
+    plan = await store.latest_plan()
+    return None if plan is None else plan.cursor
+
+
+async def progress(  # noqa: PLR0913
+    store: PgBuildStore,
+    plan_id: uuid.UUID,
+    *,
+    item: ItemDraft | None,
+    kind: PlanKind,
+    cursor: str,
+    checked: int,
+    unclear: int,
+) -> bool:
+    """One mail looked at by ``RUN``, the way the build does it: hold the plan at its cursor, then write."""
+    after = await _cursor(store)
+    await store.hold_build(plan_id, RUN, after)
+    return await store.record_progress(
+        plan_id, RUN, item=item, kind=kind, after=after, cursor=cursor, checked=checked, unclear=unclear
+    )
+
+
+async def close(
+    store: PgBuildStore, plan_id: uuid.UUID, *, not_looked_at: int = 0, stopped_by: PauseReason | None = None
+) -> bool:
+    """``RUN`` holds the plan and closes the part."""
+    await store.hold_build(plan_id, RUN, await _cursor(store))
+    return await store.close_part(plan_id, RUN, not_looked_at=not_looked_at, stopped_by=stopped_by)
+
+
+__all__ = ["MAILBOX", "OTHER_ID", "RUN", "agent_sessions", "close", "progress", "seed_approval", "seed_list", "sent"]

@@ -10,12 +10,14 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.adapters.gmail_read import FetchedMail
-from app.adapters.judge_anthropic import DailyBudget, ModelUnavailable, TrimmedMail
+from app.adapters.judge_anthropic import ModelUnavailable, TrimmedMail
 from app.core.alert_state import AlertState
+from app.core.budget_pace import BUDGET_RESERVE, CallsLeft
 from app.core.judgement import Judgement, JudgingList, ListedCategory, NeedsAttention
 from app.core.pinned import PinnedSenders
-from app.usecases.catchup import BACKLOG_ALERT_LIMIT, BUDGET_RESERVE, RUN_LIMIT, CatchUp, CatchUpState
+from app.usecases.catchup import BACKLOG_ALERT_LIMIT, RUN_LIMIT, CatchUp, CatchUpState
 from app.usecases.triage import MAX_ATTEMPTS, Claim, FilingEntry, Outcome
+from tests.fakes.memory_budget import MemoryBudget
 from tests.usecases.fakes_labels import FakeLabelBook
 from tests.usecases.fakes_policy import FakePolicySource
 
@@ -95,7 +97,7 @@ class FakeJudge:
         self,
         answer: Judgement | NeedsAttention | Exception | None = None,
         *,
-        budget: DailyBudget | None = None,
+        budget: MemoryBudget | None = None,
         cost: int = 1,
     ) -> None:
         self.answer = answer or judgement()
@@ -112,7 +114,7 @@ class FakeJudge:
         self.seen.append(mail)
         for _ in range(self.cost if self.budget else 0):
             assert self.budget is not None
-            self.budget.try_spend()
+            await self.budget.try_spend()
         failure = next((e for key, e in self.failing.items() if key in mail.text), None)
         if failure is not None:
             raise failure
@@ -182,8 +184,11 @@ class FakeNotifier:
 
 
 class Plenty:
-    def remaining(self) -> int:
-        return 10_000
+    async def remaining(self) -> CallsLeft:
+        return CallsLeft(10_000, by_pace=False)
+
+    async def try_spend(self) -> bool:
+        return True
 
 
 def catchup(  # noqa: PLR0913 - a test helper that takes every part
@@ -192,7 +197,7 @@ def catchup(  # noqa: PLR0913 - a test helper that takes every part
     store: FakeStore,
     notifier: FakeNotifier | None = None,
     *,
-    budget: DailyBudget | Plenty | None = None,
+    budget: MemoryBudget | Plenty | None = None,
     labels: FakeLabelBook | None = None,
 ) -> CatchUp:
     notifier = notifier or FakeNotifier()
@@ -449,7 +454,7 @@ ONE_MAIL = BUDGET_RESERVE + CALLS
 
 
 async def test_given_the_reserve_is_all_that_is_left_when_it_runs_then_no_mail_is_fetched_or_judged() -> None:
-    budget = DailyBudget(limit=ONE_MAIL - 1, today=lambda: DAY_ONE)  # 51 left: one short
+    budget = MemoryBudget(ONE_MAIL - 1, floor=BUDGET_RESERVE, today=lambda: DAY_ONE)  # 51 left: one short
     mailbox, store, judge = FakeMailbox(["m1", "m2"]), FakeStore(), FakeJudge(budget=budget)
 
     await catchup(mailbox, judge, store, budget=budget).run_once()
@@ -460,19 +465,19 @@ async def test_given_the_reserve_is_all_that_is_left_when_it_runs_then_no_mail_i
 
 
 async def test_given_room_for_one_mail_above_the_reserve_when_it_runs_then_one_mail_is_judged_and_it_stops() -> None:
-    budget = DailyBudget(limit=ONE_MAIL, today=lambda: DAY_ONE)  # 52 left
+    budget = MemoryBudget(ONE_MAIL, floor=BUDGET_RESERVE, today=lambda: DAY_ONE)  # 52 left
     mailbox, store = FakeMailbox(["m1", "m2", "m3"]), FakeStore()
     judge = FakeJudge(budget=budget, cost=2)  # the large model was asked as well
 
     await catchup(mailbox, judge, store, budget=budget).run_once()
 
     assert mailbox.filed == ["m1"]
-    assert budget.remaining() == BUDGET_RESERVE  # the reserve is untouched
+    assert budget.left == BUDGET_RESERVE  # the reserve is untouched
     assert "finish_catchup" not in store.events
 
 
 async def test_given_the_budget_is_used_up_when_it_runs_then_nothing_is_filed_urgent_or_alerted() -> None:
-    budget = DailyBudget(limit=0, today=lambda: DAY_ONE)
+    budget = MemoryBudget(0, floor=BUDGET_RESERVE, today=lambda: DAY_ONE)
     mailbox, store = FakeMailbox(["m1", "m2"]), FakeStore()
 
     await catchup(mailbox, FakeJudge(budget=budget), store, budget=budget).run_once()
@@ -483,7 +488,7 @@ async def test_given_the_budget_is_used_up_when_it_runs_then_nothing_is_filed_ur
 
 async def test_given_the_next_day_when_it_runs_again_then_it_continues_with_the_fresh_budget() -> None:
     day = [DAY_ONE]
-    budget = DailyBudget(limit=BUDGET_RESERVE + 2 * CALLS, today=lambda: day[0])  # room for two mails a day
+    budget = MemoryBudget(BUDGET_RESERVE + 2 * CALLS, floor=BUDGET_RESERVE, today=lambda: day[0])  # two mails a day
     mailbox, store = FakeMailbox(["m1", "m2", "m3", "m4"]), FakeStore()
     use_case = catchup(mailbox, FakeJudge(budget=budget, cost=CALLS), store, budget=budget)
     await use_case.run_once()
@@ -501,7 +506,7 @@ async def test_given_the_next_day_when_it_runs_again_then_it_continues_with_the_
 
 async def test_given_the_day_rolls_over_during_a_run_when_the_next_mail_is_checked_then_it_continues() -> None:
     day = [DAY_ONE]
-    budget = DailyBudget(limit=ONE_MAIL, today=lambda: day[0])  # room for one mail a day
+    budget = MemoryBudget(ONE_MAIL, floor=BUDGET_RESERVE, today=lambda: day[0])  # room for one mail a day
     mailbox, store = FakeMailbox(["m1", "m2"]), FakeStore()
     mailbox.after_file = lambda mail_id: day.__setitem__(0, DAY_TWO) if mail_id == "m1" else None  # midnight, UTC
 
@@ -525,14 +530,15 @@ async def test_given_the_judge_still_says_the_budget_is_out_when_it_runs_then_th
 async def test_given_the_pipeline_spent_part_of_a_shared_budget_when_the_catch_up_runs_then_it_leaves_the_reserve() -> (
     None
 ):
-    budget = DailyBudget(limit=60, today=lambda: DAY_ONE)
-    assert all(budget.try_spend() for _ in range(10))  # new mail in this cycle took 10 calls: 50 left
+    budget = MemoryBudget(60, floor=BUDGET_RESERVE, today=lambda: DAY_ONE)
+    for _ in range(10):  # new mail in this cycle took 10 calls: 50 left
+        assert await budget.try_spend()
     mailbox, store, judge = FakeMailbox(["m1"]), FakeStore(), FakeJudge(budget=budget)
 
     await catchup(mailbox, judge, store, budget=budget).run_once()
 
     assert judge.seen == []
-    assert budget.remaining() == BUDGET_RESERVE
+    assert budget.left == BUDGET_RESERVE
 
 
 # ---- U-backlog-09: at most five alerts (INT-003; AC-B10, AC-B11, AC-B14) -----------------------------------

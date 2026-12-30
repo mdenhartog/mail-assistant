@@ -1,3 +1,4 @@
+import type { PauseReason, PlanState, PlanView } from "@/api/plan/plan.types";
 import { countText } from "@/features/categories/copy";
 
 export { countText };
@@ -80,4 +81,44 @@ export function autoText({ moved, scheduled, skipped }: AutoCounts): string | nu
     return null;
   }
   return `${words.length === 0 ? last : `${words.join(", ")} and ${last}`}.`;
+}
+
+const PAUSE_TEXT: Record<PauseReason, (part: number) => string> = {
+  budget: () => "Paused: the daily budget is used. It continues tomorrow.",
+  pace: () => "Paused: the agent spreads the work over the day. It continues in a few hours.",
+  waiting_for_part: (part) => `The next part waits until you have finished part ${String(part)}.`,
+  cursor_lost: () => "The place where this part ended is gone, so no further part comes. You can sort again after this one.",
+  expired: () => "This series ended because it was open for 14 days.",
+  ended: () => "This series ended.",
+};
+
+/** The states of a part that closed and that the user or the apply still has to finish. */
+const OPEN_PART: ReadonlySet<PlanState | null> = new Set<PlanState>(["ready", "scheduled", "applying"]);
+
+/** One plain sentence on why the series does not go on; null while it does or when there is no series. */
+export function pauseText({ part, pauseReason, state }: PlanView): string | null {
+  if (part === null || pauseReason === null) {
+    return null;
+  }
+  // The build stopped for the budget or the pace, but what the next part waits for now is the open part.
+  const stopped = pauseReason === "budget" || pauseReason === "pace";
+  return PAUSE_TEXT[stopped && OPEN_PART.has(state) ? "waiting_for_part" : pauseReason](part);
+}
+
+/** The reasons after which another part still comes. */
+const GOES_ON: ReadonlySet<PauseReason | null> = new Set<PauseReason>(["budget", "pace", "waiting_for_part"]);
+
+/** Whether more parts are still to come: the series waits, but it has not ended. */
+export function seriesGoesOn({ part, pauseReason }: PlanView): boolean {
+  return part !== null && GOES_ON.has(pauseReason);
+}
+
+/** Whether the user decided on every mail and keeps them all: finishing such a review moves nothing. */
+export function keepsAll({ counts }: PlanView): boolean {
+  return counts.items > 0 && counts.rejected === counts.items;
+}
+
+/** "Part 2, 340 mails checked over all parts."; null without a series or while nothing was checked. */
+export function seriesText({ part, seriesChecked }: PlanView): string | null {
+  return part === null || seriesChecked === 0 ? null : `Part ${String(part)}, ${countText(seriesChecked)} checked over all parts.`;
 }

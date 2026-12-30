@@ -99,9 +99,13 @@ export function seedBothPlans(threshold: number): string {
   return request;
 }
 
-/** What the agent does after the delay: four mails are moved, one is skipped, the `auto` plan is applied. */
+/**
+ * What the agent does after the delay: four mails are moved, one is skipped, the `auto` plan is applied. The notice comes
+ * first: the database refuses to apply an `auto` plan that was not announced (revision 0033, ADR-0063).
+ */
 export function applyAutoPlan(): void {
   sql(`
+    UPDATE categories.plan SET announced_at = now() WHERE id = '${AUTO_PLAN_ID}' AND state = 'scheduled';
     UPDATE categories.plan SET state = 'applying' WHERE id = '${AUTO_PLAN_ID}' AND state = 'scheduled';
     UPDATE categories.plan_item SET state = 'applied' WHERE plan_id = '${AUTO_PLAN_ID}' AND message_id <> 'auto${String(AUTO_ITEMS)}';
     UPDATE categories.plan_item SET state = 'skipped', reason = 'moved_by_user' WHERE plan_id = '${AUTO_PLAN_ID}' AND message_id = 'auto${String(AUTO_ITEMS)}';

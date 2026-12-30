@@ -2,11 +2,13 @@
 
 Every state change is one compare-and-set statement on ``plan``. The agent asks for a move back as itself: the trigger
 of ``move_back_request`` refuses a plan that is not ``applied`` and writes the actor and the time (ADR-0030).
+
+Cancel ends the series of the plan as well, whatever the answer about the plan itself (INT-011, D9).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -14,17 +16,19 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import aliased
 
 from app.core.resort_plan import PlanKind, PlanState
-from app.db.models import ApplyConfig, CategoryMailbox, MoveBackRequest, Plan, PlanApproval, PlanItem
+from app.core.resort_series import PauseReason
+from app.db.models import ApplyConfig, CategoryMailbox, MoveBackRequest, Plan, PlanItem
+from app.db.pg_plan_times import approved_at, starts_at
+from app.db.pg_series import end_series, is_refusal
 from app.usecases.approval_notice import CancelOutcome, ScheduledPlan
 
 if TYPE_CHECKING:
     import uuid
+    from collections.abc import Awaitable, Callable
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 __all__ = ["PgApprovalStore", "PgMoveBackRequests"]
-
-_NOT_ALLOWED: Final = "MC409"  # the database's refusal of a state that does not allow the request
 
 
 class PgApprovalStore:
@@ -52,11 +56,6 @@ class PgApprovalStore:
 
     async def unannounced(self) -> list[ScheduledPlan]:
         """``scheduled`` plans with a delay (the apply starts after the approval) and no notice yet."""
-        approved_at = (
-            select(func.max(PlanApproval.at))
-            .where(PlanApproval.mailbox_id == Plan.mailbox_id, PlanApproval.plan_id == Plan.id)
-            .scalar_subquery()
-        )
         items = (
             select(func.count())
             .select_from(PlanItem)
@@ -64,13 +63,14 @@ class PgApprovalStore:
             .scalar_subquery()
         )
         review = aliased(Plan)
-        waiting = (  # items of the request's review plan that wait for the user; only an ``auto`` plan has one
+        waiting = (  # items of the part's review plan that wait for the user; only an ``auto`` plan has one
             select(func.count())
             .select_from(PlanItem)
             .join(review, and_(review.mailbox_id == PlanItem.mailbox_id, review.id == PlanItem.plan_id))
             .where(
                 review.mailbox_id == Plan.mailbox_id,
                 review.request_id == Plan.request_id,
+                review.part_no == Plan.part_no,
                 review.kind == PlanKind.REVIEW.value,
                 Plan.kind == PlanKind.AUTO.value,
                 PlanItem.state == "pending",
@@ -78,45 +78,61 @@ class PgApprovalStore:
             .scalar_subquery()
         )
         statement = (
-            select(Plan.id, items, Plan.apply_after, Plan.kind, waiting)
+            select(Plan.id, items, Plan.apply_after, Plan.apply_after - approved_at(), Plan.kind, waiting)
             .where(
                 Plan.mailbox_id == self._mailbox,
                 Plan.state == PlanState.SCHEDULED.value,
                 Plan.announced_at.is_(None),
-                Plan.apply_after > approved_at,
+                Plan.apply_after > approved_at(),
             )
             .order_by(Plan.created_at)
         )
         async with self._sessions() as session:
             rows = (await session.execute(statement)).all()
         return [
-            ScheduledPlan(plan_id, count, after, PlanKind(kind), waiting_count)
-            for plan_id, count, after, kind, waiting_count in rows
+            ScheduledPlan(plan_id, count, after, delay, PlanKind(kind), waiting_count)
+            for plan_id, count, after, delay, kind, waiting_count in rows
             if after is not None
         ]
 
-    async def mark_announced(self, plan_id: uuid.UUID) -> None:
-        """Remember that the notice of the plan was sent."""
-        statement = (
-            update(Plan).where(Plan.mailbox_id == self._mailbox, Plan.id == plan_id).values(announced_at=func.now())
-        )
-        async with self._sessions.begin() as session:
-            await session.execute(statement)
-
-    async def cancel_before_start(self, plan_id: uuid.UUID) -> CancelOutcome:
-        """``scheduled`` to ``cancelled`` while the database clock is before ``apply_after``; else say why not."""
-        mine = and_(Plan.mailbox_id == self._mailbox, Plan.id == plan_id)
-        cancel = (
+    async def announce(self, plan_id: uuid.UUID, send: Callable[[], Awaitable[object]]) -> bool:
+        """Mark the plan and run ``send`` in one transaction: a second instance waits, a failed send leaves no mark."""
+        mark = (
             update(Plan)
-            .where(mine, Plan.state == PlanState.SCHEDULED.value, Plan.apply_after > func.now())
-            .values(state=PlanState.CANCELLED.value, apply_lease_until=None)
+            .where(
+                Plan.mailbox_id == self._mailbox,
+                Plan.id == plan_id,
+                Plan.state == PlanState.SCHEDULED.value,
+                Plan.announced_at.is_(None),
+            )
+            .values(announced_at=func.now())
             .returning(Plan.id)
         )
         async with self._sessions.begin() as session:
-            if (await session.execute(cancel)).first() is not None:
-                return CancelOutcome.CANCELLED
-            state = (await session.execute(select(Plan.state).where(mine))).scalar_one_or_none()
-        return CancelOutcome.TOO_LATE if state == PlanState.SCHEDULED.value else CancelOutcome.NOT_SCHEDULED
+            if (await session.execute(mark)).first() is None:
+                return False
+            await send()
+            return True
+
+    async def cancel(self, plan_id: uuid.UUID) -> CancelOutcome:
+        """Cancel a plan that still waits for its start (``starts_at``) or that is ``applying``; else say why not.
+
+        The user said stop: the series ends in every case, also when it is too late for this part. The plan row is
+        locked while it is judged, so a claim or a batch of the apply comes before or after, never in between.
+        """
+        mine = and_(Plan.mailbox_id == self._mailbox, Plan.id == plan_id)
+        found = select(Plan.state, starts_at() > func.now()).where(mine).with_for_update(of=Plan)
+        cancel = update(Plan).where(mine).values(state=PlanState.CANCELLED.value, apply_lease_until=None)
+        async with self._sessions.begin() as session:
+            await end_series(session, self._mailbox, plan_id, PauseReason.ENDED)
+            row = (await session.execute(found)).first()
+            state, waits = row if row is not None else (None, False)
+            if state == PlanState.SCHEDULED.value and not waits:
+                return CancelOutcome.TOO_LATE
+            if state not in {PlanState.SCHEDULED.value, PlanState.APPLYING.value}:
+                return CancelOutcome.NOT_SCHEDULED
+            await session.execute(cancel)
+            return CancelOutcome.CANCELLED if state == PlanState.SCHEDULED.value else CancelOutcome.STOPPED
 
     async def cancel_open_plans(self) -> int:
         """Every ``scheduled`` or ``applying`` plan of the mailbox to ``cancelled``; return how many."""
@@ -153,6 +169,6 @@ class PgMoveBackRequests:
             async with self._sessions.begin() as session:
                 return (await session.execute(statement)).first() is not None
         except DBAPIError as error:
-            if getattr(error.orig, "sqlstate", None) == _NOT_ALLOWED:
+            if is_refusal(error):
                 return False
             raise

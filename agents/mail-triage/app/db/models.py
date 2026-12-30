@@ -617,6 +617,22 @@ class ResortRequest(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
 
+class ModelBudgetLedger(Base):
+    """The model calls spent per mailbox, UTC day and purpose (0032); written by ``spend_model_calls`` alone."""
+
+    __tablename__ = "model_budget_ledger"
+    __table_args__ = (
+        CheckConstraint("purpose IN ('new_mail', 'plan', 'catch_up')", name="ck_model_budget_ledger_purpose"),
+        CheckConstraint("calls > 0", name="ck_model_budget_ledger_calls"),
+        {"schema": "categories"},
+    )
+
+    mailbox_id: Mapped[str] = mapped_column(ForeignKey("categories.mailbox.id"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer)
+
+
 class Plan(Base):
     """One re-sort plan; its state moves follow ``app.core.resort_plan`` (a trigger refuses the others)."""
 
@@ -648,6 +664,14 @@ class Plan(Base):
             unique=True,
             postgresql_where=text("state NOT IN ('applied', 'replaced', 'discarded', 'cancelled')"),
         ),
+        CheckConstraint("part_no >= 1 AND fail_count >= 0", name="ck_plan_part"),
+        CheckConstraint(
+            "pause_reason IN ('budget', 'pace', 'waiting_for_part', 'cursor_lost', 'expired', 'ended')",
+            name="ck_plan_pause_reason",
+        ),
+        CheckConstraint("series_end_reason IN ('ended', 'expired')", name="ck_plan_series_end"),
+        CheckConstraint("(series_end_reason IS NULL) = (series_ended_at IS NULL)", name="ck_plan_series_end_time"),
+        UniqueConstraint("mailbox_id", "request_id", "kind", "part_no", name="uq_plan_part"),
         {"schema": "categories"},
     )
 
@@ -672,6 +696,29 @@ class Plan(Base):
     kind: Mapped[str] = mapped_column(String(8), server_default="review")  # auto or review (0029)
     request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)  # the sort-again request of the plan (0029)
     threshold: Mapped[int | None] = mapped_column(Integer)  # copied from the request, never changes (0029)
+    # The parts of one request are a series (0033, ADR-0063); a trigger sets the number, the start and closed_at.
+    part_no: Mapped[int] = mapped_column(Integer, server_default="1")
+    start_cursor: Mapped[str | None] = mapped_column(Text)
+    pause_reason: Mapped[str | None] = mapped_column(String(16))
+    more_mail: Mapped[bool] = mapped_column(Boolean, server_default=false())  # the build stopped before the end
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fail_count: Mapped[int] = mapped_column(Integer, server_default="0")  # failures of the model at fail_mark
+    fail_mark: Mapped[str | None] = mapped_column(Text)
+    series_ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # end_series alone writes these
+    series_end_reason: Mapped[str | None] = mapped_column(String(16))
+    series_end_announced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class NoticeDay(Base):
+    """The UTC days with an ordinary "plan ready" notice, at most one per mailbox (0033)."""
+
+    __tablename__ = "notice_day"
+    __table_args__ = ({"schema": "categories"},)
+
+    mailbox_id: Mapped[str] = mapped_column(ForeignKey("categories.mailbox.id"), primary_key=True)
+    day: Mapped[date] = mapped_column(
+        Date, primary_key=True, server_default=text("(categories.utc_now() AT TIME ZONE 'UTC')::date")
+    )
 
 
 class PlanItem(Base):

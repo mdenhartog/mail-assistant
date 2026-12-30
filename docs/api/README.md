@@ -66,7 +66,7 @@ The export and the template are sent with `Content-Disposition: attachment`, `X-
 
 - The threshold must be a JSON integer. A string, a decimal, `true` or a number outside 50 to 100 is a `422`; nothing is stored. Extra fields are refused.
 - The request stores a row and returns at once; the agent builds the plans later and tells the user in Telegram. The api never moves mail and never approves anything of the plan that moves on its own.
-- `409`: a plan is open (building, ready, scheduled or applying), or the previous request has not become a plan yet. Nothing is stored, so a double post stores one request.
+- `409`: the latest request is unfinished: it has no plan yet, a part of it is open (building, ready, scheduled or applying), or a next part still comes. Nothing is stored, so a double post stores one request.
 - `429`: a session may ask as often per hour as it may save the list (10 by default), with `Retry-After`.
 
 ## The review plan
@@ -74,6 +74,7 @@ The export and the template are sent with `Content-Disposition: attachment`, `X-
 The routes of the review plan (`GET /api/plan`, `GET /api/plan/items`, `POST /api/plan/items/search`, `POST /api/plan/approve`, `POST /api/plan/decisions`, `POST /api/plan/{plan_id}/move-back`) need the session (and for `POST` the CSRF token and `Origin`); a locked web sign-in answers `401`. They only read and decide the plan of kind `review`: the plan that the agent approves on its own is never offered for a decision. Additive fields since the sort-again feature:
 
 - On the plan (`PlanView`): `threshold` (the threshold the plan copied from its request, 50 to 100, or `null`) and `auto`, a summary of the sibling plan that moves on its own: `moved`, `scheduled` and `skipped`, all `0` when there is none. Mail that failed is not counted in `auto`.
+- On the plan (`PlanView`), about the series of parts of the latest sort-again request, also between two parts while `state` is `null`: `part` (the number of the latest part, or `null`), `seriesChecked` (mails checked over every part), `seriesEstimate` (about how many mails in all, or `null`) and `pauseReason` (`budget`, `pace`, `waiting_for_part`, `cursor_lost`, `expired`, `ended` or `null`). `progress` stays the open part alone. The position in the mailbox is never in the answer.
 - On an item (`PlanItem`): `oldTopic`, `oldExtra`, `newTopic` and `newExtra` (the full nested names, `null` when the mail has no such label), `confidencePct` (0 to 100 or `null`) and `tip`.
 - `tip` is plain text exactly as stored. It is a suggestion, never used in any write, and a client must show it as text only. It is `null` for an item without a tip.
 

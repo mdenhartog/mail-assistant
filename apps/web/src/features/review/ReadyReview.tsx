@@ -6,14 +6,21 @@ import type { PlanView } from "@/api/plan/plan.types";
 import { Banner } from "@/components/Banner";
 import { ActionBar } from "@/features/review/ActionBar";
 import { ApproveDialog } from "@/features/review/ApproveDialog";
-import { autoText } from "@/features/review/copy";
+import { autoText, keepsAll } from "@/features/review/copy";
 import { ReviewGroup } from "@/features/review/ReviewGroup";
 import { SelectionLive } from "@/features/review/SelectionLive";
 import { categoryName, groupKey, groupTitle } from "@/features/review/text";
 import { selectionOf, useReviewDecisions } from "@/features/review/useReviewDecisions";
 import type { ReviewFailure } from "@/features/review/useReviewDecisions";
 
-function FailureBanner({ failure, onReload }: { failure: ReviewFailure; onReload: () => void }): ReactElement {
+interface FailureBannerProps {
+  failure: ReviewFailure;
+  /** Whether the approval would have moved nothing. */
+  nothingMoves: boolean;
+  onReload: () => void;
+}
+
+function FailureBanner({ failure, nothingMoves, onReload }: FailureBannerProps): ReactElement {
   if (failure.kind === "conflict") {
     return (
       <Banner action={{ label: "Reload the review", onClick: onReload }} focusOnMount kind="conflict" title="The review changed.">
@@ -29,7 +36,7 @@ function FailureBanner({ failure, onReload }: { failure: ReviewFailure; onReload
     );
   }
   return failure.step === "approval" ? (
-    <Banner kind="danger" title="Could not move your mails. Nothing was changed.">
+    <Banner kind="danger" title={nothingMoves ? "Could not finish this review. Nothing was changed." : "Could not move your mails. Nothing was changed."}>
       Try again.
     </Banner>
   ) : (
@@ -42,13 +49,17 @@ function FailureBanner({ failure, onReload }: { failure: ReviewFailure; onReload
 function Notes({ plan }: { plan: PlanView }): ReactElement {
   const { checked, unclear, notLookedAt } = plan.progress;
   const auto = autoText(plan.auto);
+  const covered =
+    plan.part === null
+      ? `This review covers the newest ${String(checked)} mails.`
+      : `This series covers the newest ${String(plan.seriesChecked)} mails.`;
   return (
     <>
       {auto === null ? null : <p className="mt-4 text-text">{auto}</p>}
       {notLookedAt > 0 ? (
         <div className="mt-4">
           <Banner kind="info" title="Older mail was not looked at.">
-            {`This review covers the newest ${String(checked)} mails. ${String(notLookedAt)} older ${notLookedAt === 1 ? "mail was" : "mails were"} not looked at and stay where they are.`}
+            {`${covered} ${String(notLookedAt)} older ${notLookedAt === 1 ? "mail was" : "mails were"} not looked at and stay where they are.`}
           </Banner>
         </div>
       ) : null}
@@ -83,7 +94,7 @@ export function ReadyReview({ plan, categories }: ReadyReviewProps): ReactElemen
       <Notes plan={plan} />
       {decisions.failure ? (
         <div className="mt-4">
-          <FailureBanner failure={decisions.failure} onReload={decisions.reload} />
+          <FailureBanner failure={decisions.failure} nothingMoves={keepsAll(plan)} onReload={decisions.reload} />
         </div>
       ) : null}
       <h2 className="mt-6 font-display text-xl text-text">Mails that would move</h2>
@@ -103,7 +114,7 @@ export function ReadyReview({ plan, categories }: ReadyReviewProps): ReactElemen
         ))}
       </ul>
       <SelectionLive count={decisions.selectedCount} />
-      <ActionBar approved={approved} onMove={() => { setAsking(true); }} undecided={pending} />
+      <ActionBar approved={approved} busy={decisions.busy} onFinish={() => { void decisions.approve(); }} onMove={() => { setAsking(true); }} undecided={pending} />
       <ApproveDialog
         categories={categories}
         onCancel={() => { setAsking(false); }}

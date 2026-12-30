@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 
 from app.core import approval_text
+from app.core.resort_plan import PlanKind
 from app.usecases.resort_apply import Offer
 from tests.approval_notice_support import DELAY, NOW, OTHER_PLAN, PLAN, Rig, scheduled
 from tests.list_notice_support import CHAT
@@ -85,6 +86,22 @@ async def test_given_the_plan_is_no_longer_scheduled_when_cancel_is_pressed_then
 
     assert rig.plans.states[PLAN] == "applied"
     assert rig.chat.edits == [(7, approval_text.NOT_WAITING)]
+
+
+@pytest.mark.parametrize("button", [0, 1])
+async def test_given_a_part_that_is_applying_when_cancel_or_undo_is_pressed_then_it_stops_and_says_what_stays(
+    button: int,
+) -> None:
+    rig = Rig()
+    rig.plans.schedule(kind=PlanKind.AUTO)
+    await rig.notice.run(NOW)
+    rig.plans.states[PLAN] = "applying"
+
+    await rig.press(rig.data(button))
+
+    assert rig.plans.states[PLAN] == "cancelled"
+    assert rig.back.requested == []
+    assert rig.chat.edits == [(7, approval_text.STOPPED)]
 
 
 async def test_given_a_button_pressed_twice_then_the_second_press_changes_nothing() -> None:

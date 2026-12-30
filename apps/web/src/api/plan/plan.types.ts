@@ -2,6 +2,7 @@ import type { components } from "@/api/schema";
 
 export type PlanView = components["schemas"]["PlanView"];
 export type PlanState = NonNullable<PlanView["state"]>;
+export type PauseReason = NonNullable<PlanView["pauseReason"]>;
 export type PlanGroup = components["schemas"]["PlanGroup"];
 export type PlanItem = components["schemas"]["PlanItem"];
 export type PlanItemsPage = components["schemas"]["PlanItemsPage"];

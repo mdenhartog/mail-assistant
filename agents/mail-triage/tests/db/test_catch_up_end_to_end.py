@@ -19,10 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from app.adapters.gmail_read import FetchedMail
 from app.adapters.gmail_resort import GmailResort
+from app.core.budget_pace import BUDGET_RESERVE
 from app.core.managed import ManagedLabel, ManagedSet
 from app.settings import load_settings
-from app.usecases.catchup import BACKLOG_ALERT_LIMIT, BUDGET_RESERVE
+from app.usecases.catchup import BACKLOG_ALERT_LIMIT
 from app.wiring import build_runner
+from tests.db.budget_support import clock_sql
 from tests.fakes.fake_gmail import FakeGmail as GmailDouble
 from tests.test_settings import VALID
 
@@ -45,9 +47,6 @@ class Clock:
 
     def now(self) -> datetime:
         return self.at
-
-    def today(self) -> str:
-        return self.at.date().isoformat()
 
 
 class StatefulGmail:
@@ -174,7 +173,6 @@ def agent(  # noqa: PLR0913, PLR0917 - the fakes of the world are passed in, lik
         own_address="marco@example.com",
         heartbeat=tmp / "heartbeat",
         now=clock.now,
-        today=clock.today,
     )
 
 
@@ -182,6 +180,13 @@ async def seed_running_agent(engine: AsyncEngine) -> None:
     """The agent has run before: it holds a Gmail position, but nothing was ever caught up."""
     async with async_sessionmaker(engine).begin() as session:
         await session.execute(text("insert into poll_state (id, history_id) values (1, '100')"))
+
+
+async def move_clock(engine: AsyncEngine, clock: Clock, at: datetime) -> None:
+    """Move the clock of the agent and the clock of the budget, which is the database's."""
+    clock.at = at
+    async with engine.begin() as connection:
+        await connection.execute(text(clock_sql(at)))
 
 
 async def scalar(engine: AsyncEngine, sql: str) -> Any:
@@ -228,7 +233,7 @@ async def test_given_75_unread_mails_and_a_small_budget_when_it_runs_for_days_th
     assert await scalar(engine, "select count(*) from catchup_state where finished_at is null") == 1
 
     # Day 2, in quiet hours (a new UTC day, so a fresh budget): the rest is filed, urgent alerts are held, not sent.
-    clock.at = DAY_TWO_NIGHT
+    await move_clock(engine, clock, DAY_TWO_NIGHT)
     await run_cycles(run, 4)
     assert set(gmail.filed) == {*all_old, "new-1"}  # every old unread mail has one label and left the inbox
     assert await scalar(engine, "select count(*) from catchup_state where finished_at is not null") == 1
@@ -236,7 +241,7 @@ async def test_given_75_unread_mails_and_a_small_budget_when_it_runs_for_days_th
     assert internet.alerts == []  # quiet hours: nothing is sent at night
 
     # Day 3 morning: the held alerts go out, five in all, and the others wait for the overview.
-    clock.at = DAY_THREE_MORNING
+    await move_clock(engine, clock, DAY_THREE_MORNING)
     await run_cycles(run, 2)
     assert len(internet.alerts) == BACKLOG_ALERT_LIMIT
     assert await scalar(engine, "select count(*) from mail_item where backlog and urgent") == 8

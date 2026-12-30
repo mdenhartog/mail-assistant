@@ -41,7 +41,7 @@ async def agent_engine(agent: asyncpg.Connection, migrated_url: str) -> AsyncIte
 
 def _alert(engine: AsyncEngine, chat: SpyChat) -> CodeAlert:
     sessions: async_sessionmaker[AsyncSession] = async_sessionmaker(engine, expire_on_commit=False)
-    return CodeAlert(PgSecurityEvents(sessions), PgWebLock(sessions), chat)
+    return CodeAlert(PgSecurityEvents(sessions), PgWebLock(sessions, "mb1"), chat)
 
 
 async def _event(

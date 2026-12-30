@@ -58,7 +58,7 @@ export const SORT_AGAIN = {
   underButton: "Nothing moves until a short delay; you can cancel in Telegram.",
   calibration: "The model's confidence is its own estimate, not a calibrated probability.",
   sent: "Your request is in. The assistant is preparing the plan and Telegram tells you what will move.",
-  open: "A plan is already open or being prepared. Wait until it has been applied or cancelled.",
+  open: "A plan is still open, or its next part has yet to come. Wait until it is finished or cancelled.",
   tooMany: "Too many requests. Wait a minute and try again.",
   failed: "Could not send your request. Check your connection and try again.",
 } as const;

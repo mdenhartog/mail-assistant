@@ -3,13 +3,14 @@
 See ADR-0046 and ADR-0033.
 
 An approval above the threshold makes a ``scheduled`` plan that the agent applies after ``apply_after``. Each run
-sends one notice per such plan (then marks it announced; a failed send is repeated with new nonces). Cancel and Lock
-carry single-use nonces whose target is the plan id. Cancel is one compare-and-set in the store: it wins only while
-the plan is still ``scheduled`` and the database clock is before ``apply_after``, so a Cancel after the delay is
-refused and says so. Lock sets the web lock first and then cancels every ``scheduled`` or ``applying`` plan (the apply
-also stops before its next batch on the lock). Move back asks for the restore of an applied plan, once per plan. The
-result notice (counts) is sent by the notifier through ``send_result``. Buttons from another chat, used, late or of
-another kind change nothing. Nothing here reads the clock or makes a random value, and nothing logs.
+sends one notice per such plan (one instance sends it; a failed send is repeated with new nonces). Cancel and Lock
+carry single-use nonces whose target is the plan id. Cancel is decided in the store: before the start nothing
+moves; once the plan is ``applying`` it stops the rest and what moved stays (INT-011); between the two it is refused
+and says so. In every case the series of the plan ends. Lock sets the web lock first and then cancels every
+``scheduled`` or ``applying`` plan (the apply also stops before its next batch on the lock). Move back asks for the
+restore of an applied plan, once per plan. The result notice (counts) is sent by the notifier through ``send_result``.
+Buttons from another chat, used, late or of another kind change nothing. Nothing here reads the clock or makes a
+random value, and nothing logs.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import enum
 import uuid
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Final, Protocol
 
 from app.core import approval_text
@@ -26,8 +28,8 @@ from app.usecases.resort_apply import Offer
 from app.usecases.telegram_actions import Refusal
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-    from datetime import datetime
+    from collections.abc import Awaitable, Callable
+    from datetime import datetime, timedelta
 
     from app.adapters.telegram_inbox import Command
     from app.usecases.list_notice import NoticeChat, WebLock
@@ -70,6 +72,7 @@ class ScheduledPlan:
     plan_id: uuid.UUID
     mail_count: int
     apply_after: datetime
+    delay: timedelta  # from the approval to ``apply_after``: the time the user has to cancel
     kind: PlanKind = PlanKind.REVIEW
     waiting_review: int = 0
 
@@ -78,8 +81,17 @@ class CancelOutcome(enum.Enum):
     """What a Cancel did."""
 
     CANCELLED = "cancelled"
+    STOPPED = "stopped"  # it was ``applying``: what moved stays, nothing else moves
     TOO_LATE = "too_late"  # scheduled, but ``apply_after`` has been reached
-    NOT_SCHEDULED = "not_scheduled"  # cancelled, applying, applied or gone already
+    NOT_SCHEDULED = "not_scheduled"  # cancelled, applied or gone already
+
+
+_CANCEL_ANSWERS: Final = {
+    CancelOutcome.CANCELLED: approval_text.CANCELLED,
+    CancelOutcome.STOPPED: approval_text.STOPPED,
+    CancelOutcome.TOO_LATE: approval_text.TOO_LATE,
+    CancelOutcome.NOT_SCHEDULED: approval_text.NOT_WAITING,
+}
 
 
 class ApprovalStore(Protocol):
@@ -89,12 +101,12 @@ class ApprovalStore(Protocol):
         """``scheduled`` plans without a notice yet."""
         ...
 
-    async def mark_announced(self, plan_id: uuid.UUID) -> None:
-        """Remember that the notice of the plan was sent."""
+    async def announce(self, plan_id: uuid.UUID, send: Callable[[], Awaitable[object]]) -> bool:
+        """Run ``send`` for one caller and remember that the notice was sent; a failed send is not remembered."""
         ...
 
-    async def cancel_before_start(self, plan_id: uuid.UUID) -> CancelOutcome:
-        """``scheduled`` to ``cancelled`` while the database clock is before ``apply_after``, in one statement."""
+    async def cancel(self, plan_id: uuid.UUID) -> CancelOutcome:
+        """End the series and cancel the plan: before the start nothing moves, while ``applying`` it stops."""
         ...
 
     async def cancel_open_plans(self) -> int:
@@ -123,6 +135,7 @@ class ApprovalNotice:
     async def run(self, now: datetime) -> None:
         """Send one notice for each scheduled plan not announced yet."""
         for plan in await self._store.unannounced():
+            starts = max(plan.apply_after, now + plan.delay)  # the wait counts from the notice, also from a late one
             cancel = await self._button(approval_text.CANCEL, plan.plan_id, now)
             lock = await self._button(approval_text.LOCK, plan.plan_id, now)
             if plan.kind is PlanKind.AUTO:
@@ -130,7 +143,7 @@ class ApprovalNotice:
                 message = approval_text.system_notice(
                     plan.mail_count,
                     plan.waiting_review,
-                    plan.apply_after,
+                    starts,
                     now=now,
                     cancel_data=cancel.data,
                     back_data=back.data,
@@ -138,10 +151,9 @@ class ApprovalNotice:
                 )
             else:
                 message = approval_text.scheduled_notice(
-                    plan.mail_count, plan.apply_after, now=now, cancel_data=cancel.data, lock_data=lock.data
+                    plan.mail_count, starts, now=now, cancel_data=cancel.data, lock_data=lock.data
                 )
-            await self._chat.send(message)
-            await self._store.mark_announced(plan.plan_id)
+            await self._store.announce(plan.plan_id, partial(self._chat.send, message))
 
     async def send_result(self, text: str, plan_id: uuid.UUID, offers: tuple[Offer, ...], now: datetime) -> int:
         """Send the result ``text`` with a Move back and/or Lock button, each with its own nonce."""
@@ -204,22 +216,15 @@ class PlanNoticeActions:
         await self._chat.edit_message(command.message_id, answer)
 
     async def _move_back_or_cancel(self, plan_id: uuid.UUID) -> str:
-        """Move back is the undo: before the apply nothing moved, so it cancels the plan; after it, it restores."""
-        outcome = await self._store.cancel_before_start(plan_id)
-        if outcome is CancelOutcome.CANCELLED:
-            return approval_text.CANCELLED
-        if outcome is CancelOutcome.TOO_LATE:
-            return approval_text.TOO_LATE
+        """Move back is the undo: before and during the apply it cancels the plan; after it, it restores."""
+        outcome = await self._store.cancel(plan_id)
+        if outcome is not CancelOutcome.NOT_SCHEDULED:
+            return _CANCEL_ANSWERS[outcome]
         asked = await self._move_back.request(plan_id)
         return approval_text.MOVE_BACK_ASKED if asked else approval_text.MOVE_BACK_UNAVAILABLE
 
     async def _cancel(self, plan_id: uuid.UUID) -> str:
-        result = await self._store.cancel_before_start(plan_id)
-        return {
-            CancelOutcome.CANCELLED: approval_text.CANCELLED,
-            CancelOutcome.TOO_LATE: approval_text.TOO_LATE,
-            CancelOutcome.NOT_SCHEDULED: approval_text.NOT_WAITING,
-        }[result]
+        return _CANCEL_ANSWERS[await self._store.cancel(plan_id)]
 
     async def _lock_all(self, now: datetime) -> str:
         await self._lock.lock(now)  # first: the lock must hold whatever the cancel finds

@@ -45,6 +45,7 @@ class _Mail:
     headers: dict[str, str]
     text: str
     thread: str
+    received_ms: int  # Gmail's internalDate
 
 
 @dataclass
@@ -77,6 +78,7 @@ class FakeGmail:
         self.faults = _Faults()
         self._label_seq = 0
         self._mail_seq = 0
+        self._last_received_ms = 1_790_000_000_000
         self.calls: list[str] = []
 
     # --- seeding and inspection ---------------------------------------------------------------------------------
@@ -111,15 +113,20 @@ class FakeGmail:
         auth_results: str | None = None,
         mid: str | None = None,
         thread: str | None = None,
+        received_ms: int | None = None,
     ) -> str:
-        """Add a mail and return its id. ``auth_results`` becomes the ``Authentication-Results`` header."""
+        """Add a mail and return its id. ``auth_results`` becomes the ``Authentication-Results`` header.
+
+        Each mail is received a minute after the one before it, unless ``received_ms`` says otherwise.
+        """
         if mid is None:
             self._mail_seq += 1
             mid = f"m{self._mail_seq}"
         headers = {"From": sender, "Subject": subject, "Message-ID": f"<{mid}@example.test>"}
         if auth_results is not None:
             headers["Authentication-Results"] = auth_results
-        self.mail_table[mid] = _Mail(mid, set(labels), headers, text, thread or f"t-{mid}")
+        self._last_received_ms = self._last_received_ms + 60_000 if received_ms is None else received_ms
+        self.mail_table[mid] = _Mail(mid, set(labels), headers, text, thread or f"t-{mid}", self._last_received_ms)
         return mid
 
     def delete_mail(self, mid: str) -> None:
@@ -256,6 +263,7 @@ class FakeGmail:
             "id": mail.mid,
             "threadId": mail.thread,
             "labelIds": sorted(mail.labels),
+            "internalDate": str(mail.received_ms),
             "payload": {
                 "mimeType": "text/plain",
                 "headers": [{"name": k, "value": v} for k, v in mail.headers.items()],

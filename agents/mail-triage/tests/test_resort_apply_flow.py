@@ -164,3 +164,13 @@ async def test_the_notice_counts_the_labels_that_are_empty_after_the_apply_and_n
     assert "1 moved" in text
     assert "Labels that are empty now: 1" in text
     assert "Finance" not in text  # no label name in a notice (ADR-0060 point 8)
+
+
+async def test_given_a_review_with_nothing_approved_when_it_is_applied_then_it_is_done_and_no_message_is_sent() -> None:
+    rig = ApplyRig()
+    plan = rig.store.add_plan([])
+
+    await rig.apply().run_once()
+
+    assert rig.store.state(plan) is PlanState.APPLIED
+    assert rig.telegram.texts == []

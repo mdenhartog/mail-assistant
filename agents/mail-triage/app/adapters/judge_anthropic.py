@@ -12,7 +12,6 @@ import json
 import logging
 import random
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -25,6 +24,7 @@ if TYPE_CHECKING:
 
     from pydantic import SecretStr
 
+    from app.core.budget_pace import CallBudget
     from app.core.judgement import ListedCategory
 
 logger = logging.getLogger(__name__)
@@ -77,60 +77,43 @@ def trim_mail(subject: str, sender: str, text: str, cap: int = MAX_TEXT_CHARS) -
     return TrimmedMail(subject=subject, sender=sender, text=text[:cap], truncated=len(text) > cap)
 
 
-class DailyBudget:
-    """A count of model calls per day (spec AC-26); it starts again when the date changes."""
-
-    def __init__(self, limit: int, today: Callable[[], str] | None = None) -> None:
-        """Allow ``limit`` calls per day; ``today`` returns a date key (UTC date by default)."""
-        self._limit = limit
-        self._today = today or (lambda: datetime.now(UTC).date().isoformat())
-        self._day = self._today()
-        self._used = 0
-
-    def _roll_over(self) -> None:
-        day = self._today()
-        if day != self._day:
-            self._day, self._used = day, 0
-
-    def remaining(self) -> int:
-        """Calls left today. Reading never spends."""
-        self._roll_over()
-        return max(self._limit - self._used, 0)
-
-    def try_spend(self) -> bool:
-        """Take one call from today's budget; ``False`` when it is used up."""
-        self._roll_over()
-        if self._used >= self._limit:
-            return False
-        self._used += 1
-        return True
+class BudgetSpent(RuntimeError):  # noqa: N818 - domain name; the callers answer "budget" on it
+    """The daily budget has no call left for this request; nothing was sent for it."""
 
 
 class ModelPoster:
-    """Posts one request to the model with retries and returns the text of its answer; shared by both model calls."""
+    """Posts one request to the model with retries and returns the text of its answer: the only way to the model.
+
+    Every attempt first takes a call from the budget, so a retry counts too (INT-011, SAC-5, SAC-18).
+    """
 
     def __init__(
         self,
         client: httpx.AsyncClient,
         api_key: SecretStr,
+        budget: CallBudget,
         max_attempts: int = 3,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        base_url: str = API_URL,
     ) -> None:
-        """Wire the shared HTTP client, key, retry limit, sleeper and URL."""
+        """Wire the shared HTTP client, key, budget, retry limit and sleeper."""
         self._client = client
         self._key = api_key
+        self._budget = budget
         self._attempts = max_attempts
         self._sleep = sleep
-        self._url = base_url
 
     async def post(self, payload: dict[str, Any]) -> str:
-        """The answer text; ``ModelUnavailable`` when the model is down or refuses. Never logs the request."""
+        """The answer text. Never logs the request.
+
+        ``ModelUnavailable`` when the model is down or refuses, ``BudgetSpent`` when the budget has no call left.
+        """
         headers = {"x-api-key": self._key.get_secret_value(), "anthropic-version": API_VERSION}
         for attempt in range(1, self._attempts + 1):
+            if not await self._budget.try_spend():
+                raise BudgetSpent("no model call left today")
             delay = self._backoff(attempt)
             try:
-                response = await self._client.post(self._url, json=payload, headers=headers)
+                response = await self._client.post(API_URL, json=payload, headers=headers)
             except httpx.TransportError as error:  # timeouts and connection errors; never log the request
                 logger.debug("model call failed attempt=%d kind=%s", attempt, type(error).__name__)
             else:
@@ -163,32 +146,32 @@ class AnthropicJudge:
         api_key: SecretStr,
         small_model: str,
         large_model: str,
-        budget: DailyBudget,
+        budget: CallBudget,
         max_attempts: int = 3,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        base_url: str = API_URL,
     ) -> None:
         """Wire the shared HTTP client, key, model ids, budget and retry limit."""
-        self._poster = ModelPoster(client, api_key, max_attempts, sleep, base_url)
+        self._poster = ModelPoster(client, api_key, budget, max_attempts, sleep)
         self._small = small_model
         self._large = large_model
-        self._budget = budget
 
     async def judge(
         self, mail: TrimmedMail, categories: Sequence[ListedCategory], instructions: str
     ) -> Judgement | NeedsAttention:
         """Judge one mail against ``categories`` and the general ``instructions``.
 
-        ``NeedsAttention`` on a bad answer, ``ModelUnavailable`` when the model is down.
+        ``NeedsAttention`` on a bad answer or without budget, ``ModelUnavailable`` when the model is down.
         """
-        if not self._budget.try_spend():
+        try:
+            first = await self._ask(self._small, mail, categories, instructions)
+        except BudgetSpent:
             return NeedsAttention("budget")
-        first = await self._ask(self._small, mail, categories, instructions)
         if not isinstance(first, Judgement) or first.confidence >= LOW_CONFIDENCE:
             return first
-        if not self._budget.try_spend():
+        try:
+            return await self._ask(self._large, mail, categories, instructions)
+        except BudgetSpent:
             return first
-        return await self._ask(self._large, mail, categories, instructions)
 
     async def _ask(
         self, model: str, mail: TrimmedMail, categories: Sequence[ListedCategory], instructions: str

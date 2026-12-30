@@ -219,6 +219,11 @@ describe("Review moves: approving (AC-13, AC-55)", () => {
     ],
     counts: { items: 82, pending: 2, approved: 80, rejected: 0 },
   };
+  const KEPT = {
+    ...READY,
+    groups: [groupRow({ count: 80, rejected: 80 })],
+    counts: { items: 80, pending: 0, approved: 0, rejected: 80 },
+  };
 
   async function approvedPlan(): Promise<ReturnType<typeof wirePlan>> {
     let decided = false;
@@ -242,6 +247,46 @@ describe("Review moves: approving (AC-13, AC-55)", () => {
     expect(button).toHaveAttribute("aria-disabled", "true");
     await userEvent.click(button);
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("given every mail is kept in place, then one click finishes the review and nothing moves", async () => {
+    const seen = wirePlan({ plan: () => json(KEPT) });
+    const container = await renderReview();
+
+    expect(await screen.findByText("Every mail stays where it is. Finish this review so that a next one can come.")).toBeInTheDocument();
+    await expectNoAxeViolations(container);
+    await userEvent.click(screen.getByRole("button", { name: "Finish this review" }));
+
+    await waitFor(() => {
+      expect(seen.find((call) => call.path === "/api/plan/approve")?.body).toEqual({ planId: PLAN_ID, itemCount: 80 });
+    });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("given finishing a review without moves fails, then the banner does not speak of a move", async () => {
+    wirePlan({ plan: () => json(KEPT), approve: () => json({}, 500) });
+    await renderReview();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Finish this review" }));
+
+    expect(await screen.findByText("Could not finish this review. Nothing was changed.")).toBeInTheDocument();
+  });
+
+  it.each(["scheduled", "applying"])("given a review without moves is %s, then it says that nothing moves", async (state) => {
+    wirePlan({ plan: () => json({ ...KEPT, state }) });
+    await renderReview();
+
+    expect(await screen.findByText("This review is being finished.")).toBeInTheDocument();
+    expect(screen.queryByText(/Your mails/)).not.toBeInTheDocument();
+  });
+
+  it("given a finished review that moved nothing, then there is nothing to move back", async () => {
+    const lastPlan = { id: PLAN_ID, state: "applied", endedAt: "2026-11-15T13:00:00Z", movedCount: 0 };
+    wirePlan({ plan: () => json({ ...NO_PLAN, lastPlan }), items: () => json({ items: [], page: 1, hasMore: false }) });
+    await renderReview();
+
+    expect(await screen.findByText(/^This review was finished on 15 Nov at /)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Move back" })).not.toBeInTheDocument();
   });
 
   it("given approved mails, then the button reads 'Move N mails to their new categories' and the summary names the counts per group", async () => {
@@ -393,7 +438,7 @@ describe("Review moves: the other states (AC-23)", () => {
   const LAST = { id: PLAN_ID, state: "applied", endedAt: "2026-11-15T13:00:00Z", movedCount: 3 };
   const cases: [string, object, string][] = [
     ["no plan", NO_PLAN, "No review is open."],
-    ["scheduled", { ...READY, state: "scheduled", applyAfter: "2026-11-15T14:20:00Z" }, "Your mails move at "],
+    ["scheduled", { ...READY, state: "scheduled", applyAfter: "2026-11-15T14:20:00Z" }, "Your mails move after "],
     ["applying", { ...READY, state: "applying" }, "Your mails are being moved."],
     ["replaced", { ...READY, state: "replaced", groups: [] }, "This review was replaced."],
     ["cancelled", { ...READY, state: "cancelled", groups: [] }, "This review was cancelled."],
@@ -427,7 +472,7 @@ describe("Review moves: the other states (AC-23)", () => {
 
   it.each([
     [1, "1 mail was moved on 15 Nov at "],
-    [0, "0 mails were moved on 15 Nov at "],
+    [2, "2 mails were moved on 15 Nov at "],
   ])("given %i moved, then the banner counts them in the singular or plural", async (movedCount, title) => {
     wirePlan({
       plan: () => json({ ...NO_PLAN, lastPlan: { ...LAST, movedCount } }),
