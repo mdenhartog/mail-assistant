@@ -226,7 +226,7 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
         SettingsDialog(settings_store, outbox, conversations, settings.telegram_allowed_user_id, now, policy.in_use)
     )
     web_notices = PgWebNotice(sessions)
-    web_lock = PgWebLock(sessions)
+    web_lock = PgWebLock(sessions, settings.mailbox_id)
     router.register_web_actions(
         WebNoticeActions(
             web_notices,

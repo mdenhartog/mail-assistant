@@ -2,11 +2,13 @@
 
 Every state change is one compare-and-set statement on ``plan``. The agent asks for a move back as itself: the trigger
 of ``move_back_request`` refuses a plan that is not ``applied`` and writes the actor and the time (ADR-0030).
+
+Cancel ends the series of the plan as well, whatever the answer about the plan itself (INT-011, D9).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -14,7 +16,9 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import aliased
 
 from app.core.resort_plan import PlanKind, PlanState
+from app.core.resort_series import PauseReason
 from app.db.models import ApplyConfig, CategoryMailbox, MoveBackRequest, Plan, PlanApproval, PlanItem
+from app.db.pg_series import end_series, is_refusal
 from app.usecases.approval_notice import CancelOutcome, ScheduledPlan
 
 if TYPE_CHECKING:
@@ -23,8 +27,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 __all__ = ["PgApprovalStore", "PgMoveBackRequests"]
-
-_NOT_ALLOWED: Final = "MC409"  # the database's refusal of a state that does not allow the request
 
 
 class PgApprovalStore:
@@ -104,7 +106,10 @@ class PgApprovalStore:
             await session.execute(statement)
 
     async def cancel_before_start(self, plan_id: uuid.UUID) -> CancelOutcome:
-        """``scheduled`` to ``cancelled`` while the database clock is before ``apply_after``; else say why not."""
+        """``scheduled`` to ``cancelled`` while the database clock is before ``apply_after``; else say why not.
+
+        The user said stop: the series ends in every case, also when it is too late for this part.
+        """
         mine = and_(Plan.mailbox_id == self._mailbox, Plan.id == plan_id)
         cancel = (
             update(Plan)
@@ -113,6 +118,7 @@ class PgApprovalStore:
             .returning(Plan.id)
         )
         async with self._sessions.begin() as session:
+            await end_series(session, self._mailbox, plan_id, PauseReason.ENDED)
             if (await session.execute(cancel)).first() is not None:
                 return CancelOutcome.CANCELLED
             state = (await session.execute(select(Plan.state).where(mine))).scalar_one_or_none()
@@ -153,6 +159,6 @@ class PgMoveBackRequests:
             async with self._sessions.begin() as session:
                 return (await session.execute(statement)).first() is not None
         except DBAPIError as error:
-            if getattr(error.orig, "sqlstate", None) == _NOT_ALLOWED:
+            if is_refusal(error):
                 return False
             raise

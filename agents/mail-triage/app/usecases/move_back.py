@@ -10,6 +10,9 @@ was changed meanwhile and is skipped. Only managed labels are looked at and chan
 user stays, and an old label that is not managed any more (its category left the list) is not restored. Like the
 apply, the swap adds the old label first and removes the new one second, so a crash between the two leaves both
 labels and a retry finishes it. The web lock stops it before the next batch.
+
+Move back is a stop: it ends the series of the plan before anything else, also while the lock holds up the restore, so
+no later part moves mail (INT-011, D9).
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from typing import TYPE_CHECKING, Protocol
 from app.core.mail_errors import MailFailed, MailGone
 from app.core.managed import LabelRef
 from app.core.resort_plan import PlanState
+from app.core.resort_series import PauseReason
 from app.core.scope import Scope, classify
 from app.usecases.resort_apply import AuditMove, held_label_ids, label_ids
 
@@ -52,6 +56,10 @@ class MoveBackStore(Protocol):
 
     async def pending_requests(self) -> list[MoveBackJob]:
         """Requests not yet processed."""
+        ...
+
+    async def end_series(self, plan_id: uuid.UUID, reason: PauseReason) -> bool:
+        """End the series of the plan, so no later part is built or approved; true for the first call only."""
         ...
 
     async def claim_request(self, plan_id: uuid.UUID, run_id: str) -> bool:
@@ -103,6 +111,7 @@ class MoveBack:
         for job in await self._store.pending_requests():
             if job.plan_state is not PlanState.APPLIED:
                 continue
+            await self._store.end_series(job.plan_id, PauseReason.ENDED)
             run_id = uuid.uuid4().hex
             if await self._store.claim_request(job.plan_id, run_id):
                 await self._restore_plan(job, run_id)

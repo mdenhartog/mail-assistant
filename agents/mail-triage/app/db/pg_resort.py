@@ -6,9 +6,13 @@ One store per mailbox: every statement filters on ``mailbox_id``. The agent role
 decision, never deletes a row, and never supplies the time, the actor or (for an apply) the channel of an audit row: the
 database derives the actor and the time (ADR-0030) and the apply channel comes from the approval of the plan.
 
-Every state change is one compare-and-set statement, so two agent processes cannot both win. A plan being applied and a
-move-back request carry a lease (run id and expiry, both from the database clock): a crashed run's lease ends and a
-later run takes the work over.
+Every state change is one compare-and-set statement, so two agent processes cannot both win. A plan being built, a plan
+being applied and a move-back request carry a lease (run id and expiry, both from the database clock): a crashed run's
+lease ends and a later run takes the work over. The build also names the cursor it stands at, so no mail is judged from
+an old position.
+
+The plans of one request are a series of parts (ADR-0063). The database numbers a part and gives it the end of the part
+before it as its start; every stop goes through ``app/db/pg_series.py``.
 """
 
 from __future__ import annotations
@@ -21,11 +25,13 @@ from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import and_, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import aliased
 
 from app.core.judgement import OTHER_ID, ListedCategory
 from app.core.managed import ManagedLabel, ManagedSet, Role
-from app.core.resort_plan import ItemState, PlanKind, PlanState
+from app.core.resort_plan import ItemState, ModelFailures, PlanKind, PlanState
+from app.core.resort_series import PauseReason, SeriesState
 from app.db import pg_categories
 from app.db.migrate import RUNTIME_ROLE, WEB_ROLE
 from app.db.models import (
@@ -47,6 +53,7 @@ from app.db.models import (
 from app.db.models import (
     ResortRequest as ResortRequestRow,
 )
+from app.db.pg_series import drop_building, end_series, is_refusal, mark_ended
 from app.usecases.move_back import MoveBackJob
 from app.usecases.plan_tips import TipRow
 from app.usecases.resort_apply import ApplyItem, AuditMove, DuePlan, ResortLabels
@@ -61,6 +68,8 @@ if TYPE_CHECKING:
 __all__ = ["LEASE", "PgApplyStore", "PgBuildStore", "PgTipStore", "channel_of", "read_managed_labels"]
 
 LEASE: Final = timedelta(minutes=5)  # how long a run holds a plan or a request before another may take it over
+_BUILDABLE: Final = (Plan.state == PlanState.BUILDING.value, Plan.series_end_reason.is_(None))
+_BUILD_PAUSES: Final = frozenset({PauseReason.BUDGET, PauseReason.PACE, PauseReason.CURSOR_LOST})
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _DIGESTS: Final = {
     hashlib.sha256(WEB_ROLE.encode()).hexdigest(): "web",
@@ -130,6 +139,10 @@ def _record(plan: Plan, items: int, auto_items: int = 0) -> PlanRecord:
         plan.request_id,
         plan.threshold,
         auto_items,
+        plan.part_no,
+        plan.more_mail,
+        plan.series_end_reason is not None,
+        ModelFailures(plan.fail_mark, plan.fail_count),
     )
 
 
@@ -189,21 +202,49 @@ class PgBuildStore:
                 return None
         return ResortRequest(row.id, row.threshold)
 
-    async def start_plan(self, request: ResortRequest, list_version: int, cap: int) -> PlanRecord | None:
-        """Insert the ``review`` and the ``auto`` plan of ``request``; the database copies the threshold from it.
+    async def start_plan(
+        self, request: ResortRequest, list_version: int, cap: int, *, part_no: int
+    ) -> PlanRecord | None:
+        """Insert the ``review`` and the ``auto`` plan of part ``part_no``; the database copies the threshold.
 
-        Both are ``building``; the ``review`` plan carries the build progress. ``None`` when the mailbox has an open
-        plan of either kind already (the one-open-plan index): then neither is made.
+        Both are ``building``; the ``review`` plan carries the build progress and starts at the end of the part before
+        it (a trigger sets the number and the cursor). ``None``, and neither is made, when the mailbox has an open plan
+        of either kind (the one-open-plan index), when another instance made that part already, or when the series is
+        over. A move back that was asked but not done yet ends the series here: the next part must not come first.
         """
-        async with self._sessions.begin() as session:
-            review = await self._insert_plan(session, request, PlanKind.REVIEW, list_version, cap)
-            auto = (
-                None if review is None else await self._insert_plan(session, request, PlanKind.AUTO, list_version, cap)
-            )
-            if review is None or auto is None:
-                await session.rollback()
+        if await self._stopped_by_move_back(request.request_id):
+            return None
+        try:
+            async with self._sessions.begin() as session:
+                review = await self._insert_plan(session, request, PlanKind.REVIEW, list_version, cap)
+                if review is None or review.part_no != part_no:
+                    await session.rollback()
+                    return None
+                if await self._insert_plan(session, request, PlanKind.AUTO, list_version, cap) is None:
+                    await session.rollback()
+                    return None
+        except DBAPIError as error:
+            if is_refusal(error):
                 return None
+            raise
         return _record(review, 0)
+
+    async def _stopped_by_move_back(self, request_id: uuid.UUID) -> bool:
+        asked = (
+            select(Plan.id)
+            .join(
+                MoveBackRequest,
+                and_(MoveBackRequest.mailbox_id == Plan.mailbox_id, MoveBackRequest.plan_id == Plan.id),
+            )
+            .where(Plan.mailbox_id == self._mailbox, Plan.request_id == request_id)
+            .limit(1)
+        )
+        async with self._sessions.begin() as session:
+            plan_id = (await session.execute(asked)).scalar_one_or_none()
+            if plan_id is None:
+                return False
+            await end_series(session, self._mailbox, plan_id, PauseReason.ENDED)
+            return True
 
     async def _insert_plan(
         self, session: AsyncSession, request: ResortRequest, kind: PlanKind, list_version: int, cap: int
@@ -238,6 +279,7 @@ class PgBuildStore:
             .where(
                 auto.mailbox_id == Plan.mailbox_id,
                 auto.request_id == Plan.request_id,
+                auto.part_no == Plan.part_no,
                 auto.kind == PlanKind.AUTO.value,
             )
             .scalar_subquery()
@@ -245,36 +287,78 @@ class PgBuildStore:
         statement = (
             select(Plan, items, auto_items)
             .where(Plan.mailbox_id == self._mailbox, Plan.kind == PlanKind.REVIEW.value)
-            .order_by(Plan.created_at.desc(), Plan.id.desc())
+            .order_by(Plan.created_at.desc(), Plan.part_no.desc(), Plan.id.desc())
             .limit(1)
         )
         async with self._sessions() as session:
             row = (await session.execute(statement)).first()
         return None if row is None else _record(row[0], row[1], row[2])
 
+    async def series(self) -> SeriesState | None:
+        """The newest series as the rules of ``resort_series`` need it; ``None`` while its last part is building."""
+        plans = (
+            select(Plan)
+            .where(Plan.mailbox_id == self._mailbox, Plan.request_id.is_not(None))
+            .order_by(Plan.created_at.desc(), Plan.part_no.desc(), Plan.kind.desc())
+        )
+        async with self._sessions() as session:
+            newest = (await session.execute(plans.limit(1))).scalar_one_or_none()
+            if newest is None:
+                return None
+            found = (await session.execute(plans.where(Plan.request_id == newest.request_id))).scalars().all()
+            request = select(ResortRequestRow.at).where(
+                ResortRequestRow.mailbox_id == self._mailbox, ResortRequestRow.id == newest.request_id
+            )
+            asked_at = (await session.execute(request)).scalar_one()
+        reviews = [plan for plan in found if plan.kind == PlanKind.REVIEW.value]
+        last = max(reviews, key=lambda plan: plan.part_no)
+        if last.state == PlanState.BUILDING.value:
+            return None
+        return SeriesState(
+            started_on=asked_at.astimezone(UTC).date(),
+            part_closed_on=(last.closed_at or last.last_activity_at).astimezone(UTC).date(),
+            part_plans=tuple(PlanState(plan.state) for plan in found if plan.part_no == last.part_no),
+            checked=sum(plan.checked_count for plan in reviews),
+            cap=last.cap,
+            more_mail=last.more_mail,
+            paused_by=PauseReason(last.pause_reason) if last.pause_reason in _BUILD_PAUSES else PauseReason.BUDGET,
+            ended_by=None if last.series_end_reason is None else PauseReason(last.series_end_reason),
+        )
+
     async def _auto_plan_id(self, session: AsyncSession, plan_id: uuid.UUID) -> uuid.UUID | None:
-        """The ``auto`` plan made for the same request as the ``review`` plan ``plan_id``."""
+        """The ``auto`` plan of the same part as the ``review`` plan ``plan_id``."""
         auto = aliased(Plan)
         statement = (
             select(auto.id)
-            .join(Plan, and_(Plan.mailbox_id == auto.mailbox_id, Plan.request_id == auto.request_id))
+            .join(
+                Plan,
+                and_(
+                    Plan.mailbox_id == auto.mailbox_id,
+                    Plan.request_id == auto.request_id,
+                    Plan.part_no == auto.part_no,
+                ),
+            )
             .where(*self._mine(plan_id), auto.kind == PlanKind.AUTO.value)
         )
         return (await session.execute(statement)).scalar_one_or_none()
 
     async def replace_plan(self, plan_id: uuid.UUID) -> bool:
-        """Compare-and-set ``building`` or ``ready`` to ``replaced`` and drop its items (one database function).
+        """End the series; ``building`` or ``ready`` to ``replaced`` without its items (one database function).
 
-        The ``auto`` plan of the same request goes too while it is still ``building``; once the system approved it, it
+        The ``auto`` plan of the part goes too while it is still ``building``; once the system approved it, it
         finishes (spec D20, AC-51).
         """
         replace = select(func.categories.replace_plan(self._mailbox, plan_id))
         async with self._sessions.begin() as session:
+            await mark_ended(session, self._mailbox, plan_id, PauseReason.ENDED)
             replaced = bool((await session.execute(replace)).scalar_one())
-            auto_id = await self._auto_plan_id(session, plan_id)
-            if auto_id is not None:
-                await session.execute(select(func.categories.replace_plan(self._mailbox, auto_id)))
+            await drop_building(session, self._mailbox, plan_id)
             return replaced
+
+    async def end_series(self, plan_id: uuid.UUID, reason: PauseReason) -> bool:
+        """End the series of the plan (``ended`` or ``expired``); true for the first call only."""
+        async with self._sessions.begin() as session:
+            return await end_series(session, self._mailbox, plan_id, reason)
 
     async def record_estimate(self, plan_id: uuid.UUID, estimate: int) -> None:
         """Store the estimated number of mails in scope."""
@@ -282,17 +366,63 @@ class PgBuildStore:
         async with self._sessions.begin() as session:
             await session.execute(statement)
 
-    async def complete_build(self, plan_id: uuid.UUID, *, not_looked_at: int) -> bool:
+    def _held(self, plan_id: uuid.UUID, run_id: str) -> tuple[ColumnElement[bool], ...]:
+        """The plan while ``run_id`` may write its build: it is ``building`` and its series is not over."""
+        return *self._mine(plan_id), *_BUILDABLE, Plan.apply_run_id == run_id
+
+    async def hold_build(self, plan_id: uuid.UUID, run_id: str, cursor: str | None) -> bool:
+        """Take the lease of the build, or renew it, while the plan still stands at ``cursor``."""
+        free = or_(
+            Plan.apply_run_id.is_(None), Plan.apply_run_id == run_id, Plan.apply_lease_until <= func.clock_timestamp()
+        )
+        statement = (
+            update(Plan)
+            .where(*self._mine(plan_id), *_BUILDABLE, free, Plan.build_cursor.is_not_distinct_from(cursor))
+            .values(apply_run_id=run_id, apply_lease_until=func.clock_timestamp() + LEASE)
+            .returning(Plan.id)
+        )
+        async with self._sessions.begin() as session:
+            return (await session.execute(statement)).first() is not None
+
+    async def record_pause(self, plan_id: uuid.UUID, reason: PauseReason) -> None:
+        """Store why the plan does not go on now; the next progress clears it."""
+        statement = update(Plan).where(*self._mine(plan_id)).values(pause_reason=reason.value)
+        async with self._sessions.begin() as session:
+            await session.execute(statement)
+
+    async def record_failures(self, plan_id: uuid.UUID, run_id: str, failures: ModelFailures) -> None:
+        """Store how often the model failed on the mail at the position; only the holder of the build may."""
+        statement = (
+            update(Plan).where(*self._held(plan_id, run_id)).values(fail_mark=failures.mark, fail_count=failures.count)
+        )
+        async with self._sessions.begin() as session:
+            await session.execute(statement)
+
+    async def close_part(
+        self, plan_id: uuid.UUID, run_id: str, *, not_looked_at: int, stopped_by: PauseReason | None
+    ) -> bool:
         """Ready both plans and approve the ``auto`` one in one transaction; true for the one caller that did it.
+
+        Only the holder closes, and only while the series is not over. ``stopped_by`` is why the build stopped before
+        the end (then more mail waits); such a part closes only when it checked a mail.
 
         The ``auto`` plan is approved by ``approve_system_plan`` (which re-checks every item against the threshold of
         the plan and counts toward the rolling 24 hours), or replaced when it holds no item: an empty plan is no
         approval and must not block the next request.
         """
+        stopped = stopped_by is not None
         ready = (
             update(Plan)
-            .where(*self._mine(plan_id), Plan.state == PlanState.BUILDING.value)
-            .values(state=PlanState.READY.value, not_looked_at=not_looked_at, last_activity_at=func.now())
+            .where(*self._held(plan_id, run_id), Plan.checked_count >= (1 if stopped else 0))
+            .values(
+                state=PlanState.READY.value,
+                not_looked_at=not_looked_at,
+                more_mail=stopped,
+                pause_reason=stopped_by.value if stopped_by is not None else None,
+                apply_run_id=None,
+                apply_lease_until=None,
+                last_activity_at=func.now(),
+            )
             .returning(Plan.id)
         )
         async with self._sessions.begin() as session:
@@ -328,19 +458,30 @@ class PgBuildStore:
             return frozenset((await session.execute(statement)).scalars())
 
     async def record_progress(  # noqa: PLR0913
-        self, plan_id: uuid.UUID, *, item: ItemDraft | None, kind: PlanKind, cursor: str, checked: int, unclear: int
+        self,
+        plan_id: uuid.UUID,
+        run_id: str,
+        *,
+        item: ItemDraft | None,
+        kind: PlanKind,
+        after: str | None,
+        cursor: str,
+        checked: int,
+        unclear: int,
     ) -> bool:
-        """In one transaction add the item (to the plan of ``kind``), the counts and the cursor.
+        """In one transaction add the item (to the plan of ``kind``), the counts and move the cursor on.
 
-        False when the plan is no longer ``building``. The update comes first and locks the ``review`` plan row, which
-        carries the progress of both: a replace waits for this transaction and then drops the item, and a plan that was
-        replaced before gets nothing. The agent cannot move an item between plans, so the item goes into its plan here.
+        False when ``run_id`` does not hold the build or the cursor is not at ``after`` any more. The update comes
+        first and locks the ``review`` plan row, which carries the progress of both: a replace waits for this
+        transaction and then drops the item, and a plan that was replaced before gets nothing. The agent
+        cannot move an item between plans, so the item goes into its plan here.
         """
         progress = (
             update(Plan)
-            .where(*self._mine(plan_id), Plan.state == PlanState.BUILDING.value)
+            .where(*self._held(plan_id, run_id), Plan.build_cursor.is_not_distinct_from(after))
             .values(
                 build_cursor=cursor,
+                pause_reason=None,
                 checked_count=Plan.checked_count + checked,
                 unclear_count=Plan.unclear_count + unclear,
                 last_activity_at=func.now(),
@@ -520,7 +661,10 @@ class PgApplyStore:
             return (await session.execute(statement)).first() is not None
 
     async def cancel(self, plan_id: uuid.UUID) -> bool:
-        """``scheduled`` or ``applying`` to ``cancelled``; false when the plan was already something else."""
+        """``scheduled`` or ``applying`` to ``cancelled``; false when the plan was already something else.
+
+        Lock or a category that left the list stops the apply: both end the series in every case (INT-011, D9).
+        """
         statement = (
             update(Plan)
             .where(*self._plan(plan_id), Plan.state.in_((PlanState.SCHEDULED.value, PlanState.APPLYING.value)))
@@ -528,7 +672,13 @@ class PgApplyStore:
             .returning(Plan.id)
         )
         async with self._sessions.begin() as session:
+            await end_series(session, self._mailbox, plan_id, PauseReason.ENDED)
             return (await session.execute(statement)).first() is not None
+
+    async def end_series(self, plan_id: uuid.UUID, reason: PauseReason) -> bool:
+        """End the series of the plan (a move back); true for the first call only."""
+        async with self._sessions.begin() as session:
+            return await end_series(session, self._mailbox, plan_id, reason)
 
     async def managed_labels(self) -> ResortLabels:
         """The managed labels of the latest list version (the categories, "Other" and the archive label)."""

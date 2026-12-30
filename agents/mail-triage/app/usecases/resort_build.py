@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import parseaddr
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
@@ -30,7 +30,7 @@ from app.core.budget_pace import CALLS_PER_MAIL
 from app.core.judgement import OTHER_ID, ListedCategory, NeedsAttention, file_under
 from app.core.managed import LabelRef, ManagedLabel, Role
 from app.core.pinned import pinned_kind
-from app.core.resort_plan import PlanKind, PlanState, build_may_start, kind_for, on_list_changed
+from app.core.resort_plan import ModelFailures, PlanKind, PlanState, build_may_start, kind_for, on_list_changed
 from app.core.scope import Scope, classify, clean_display
 from app.core.sender_rules import ExtraRule, RuleFiling, RuleSkipped, SenderRules
 
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from app.core.budget_pace import CallBudget
     from app.core.judgement import Judgement
     from app.core.pinned import PinnedSenders
+    from app.core.resort_series import PauseReason
     from app.usecases.resort_apply import ResortLabels
 
 __all__ = [
@@ -127,7 +128,11 @@ class PlanRecord:
     cap: int
     request_id: uuid.UUID | None = None  # the request the plan was made for; ``None`` for a plan of an older kind
     threshold: int | None = None  # copied from the request by the database; ``None`` without a request
-    auto_items: int = 0  # items of the ``auto`` plan of the same request
+    auto_items: int = 0  # items of the ``auto`` plan of the same part
+    part_no: int = 1
+    more_mail: bool = False  # the part closed before the end of the mailbox
+    series_ended: bool = False  # no later part may be built
+    failures: ModelFailures = field(default_factory=ModelFailures)
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,26 +235,42 @@ class BuildStore(Protocol):
         """The newest request of the mailbox when no plan was made for it yet; older requests are never built."""
         ...
 
-    async def start_plan(self, request: ResortRequest, list_version: int, cap: int) -> PlanRecord | None:
-        """Insert the ``building`` ``review`` and ``auto`` plans of ``request``; ``None`` when one is open already.
+    async def start_plan(
+        self, request: ResortRequest, list_version: int, cap: int, *, part_no: int
+    ) -> PlanRecord | None:
+        """Insert the ``building`` ``review`` and ``auto`` plans of part ``part_no`` of ``request``.
 
-        The returned record is the ``review`` plan; it carries the build progress of both.
+        ``None`` when a plan is open already, the series is over or another instance made that part. The returned
+        record is the ``review`` plan; it carries the build progress of both and starts where the part before it ended.
         """
         ...
 
     async def replace_plan(self, plan_id: uuid.UUID) -> bool:
-        """Compare-and-set ``building`` or ``ready`` to ``replaced`` and drop its items; its ``auto`` plan too."""
+        """End the series and replace its open plans with their items; an approved ``auto`` plan finishes.
+
+        True when the ``review`` plan was still ``building`` or ``ready``.
+        """
         ...
 
     async def record_estimate(self, plan_id: uuid.UUID, estimate: int) -> None:
         """Store the estimated number of mails in scope ("N of about M")."""
         ...
 
-    async def complete_build(self, plan_id: uuid.UUID, *, not_looked_at: int) -> bool:
-        """Compare-and-set ``building`` to ``ready``, store the not-looked-at count and approve the ``auto`` plan.
+    async def hold_build(self, plan_id: uuid.UUID, run_id: str, cursor: str | None) -> bool:
+        """Take or renew the lease of the build; false when another run holds it.
 
-        One step: the ``auto`` plan goes ``ready`` and then ``scheduled`` through ``approve_system_plan``, or is dropped
-        when it holds no item. True for the one caller.
+        False as well when the plan does not stand at ``cursor`` any more, is not ``building`` or its series is over.
+        """
+        ...
+
+    async def close_part(
+        self, plan_id: uuid.UUID, run_id: str, *, not_looked_at: int, stopped_by: PauseReason | None
+    ) -> bool:
+        """Close the part: ``building`` to ``ready``, and approve its ``auto`` plan, in one step.
+
+        The ``auto`` plan goes ``ready`` and then ``scheduled`` through ``approve_system_plan``, or is dropped when it
+        holds no item. ``stopped_by`` says why the build stopped before the end; ``None`` is the end of the mailbox or
+        the cap. A part that was stopped with no mail checked does not close. True for the one caller, the holder.
         """
         ...
 
@@ -258,11 +279,20 @@ class BuildStore(Protocol):
         ...
 
     async def record_progress(  # noqa: PLR0913
-        self, plan_id: uuid.UUID, *, item: ItemDraft | None, kind: PlanKind, cursor: str, checked: int, unclear: int
+        self,
+        plan_id: uuid.UUID,
+        run_id: str,
+        *,
+        item: ItemDraft | None,
+        kind: PlanKind,
+        after: str | None,
+        cursor: str,
+        checked: int,
+        unclear: int,
     ) -> bool:
-        """In one transaction add the item (to the plan of ``kind``), the counts and the cursor.
+        """In one transaction add the item (to the plan of ``kind``), the counts and move the cursor on from ``after``.
 
-        False when the plan is no longer ``building``.
+        False when this run does not hold the build any more, or the cursor is no longer at ``after``.
         """
         ...
 
@@ -297,7 +327,7 @@ class _Pause(Exception):  # noqa: N818 - control flow inside this module only
 
 
 class _Cancelled(Exception):  # noqa: N818 - control flow inside this module only
-    """The plan is no longer ``building``."""
+    """The plan is no longer ours to build."""
 
 
 class ResortBuild:
@@ -328,6 +358,7 @@ class ResortBuild:
         self._pinned = pinned
         self._cap = cap
         self._per_run = per_run
+        self._run_id = uuid.uuid4().hex  # one per process: the lease of a build outlives the slices of its runs
 
     async def run_once(self) -> BuildResult:
         """Replace an outdated plan, start the plan of a new request and work on the plan being built."""
@@ -335,9 +366,8 @@ class ResortBuild:
         if current.version == 0:
             return BuildResult(BuildStatus.IDLE)
         latest = await self._store.latest_plan()
-        if latest is not None and latest.list_version != current.version and latest.state in _REPLACEABLE:
-            if on_list_changed(latest.state).discard_decisions:
-                await self._store.replace_plan(latest.plan_id)
+        if latest is not None and latest.list_version != current.version and self._goes_on(latest):
+            await self._store.replace_plan(latest.plan_id)  # a list change ends the series, also between two parts
             latest = await self._store.latest_plan()
         latest = await self._replace_for_new_request(latest)
         if latest is None or build_may_start(latest.state):
@@ -361,13 +391,20 @@ class ResortBuild:
         request = await self._store.open_request()
         if request is None:
             return None
-        return await self._store.start_plan(request, current.version, self._cap)
+        return await self._store.start_plan(request, current.version, self._cap, part_no=1)
+
+    @staticmethod
+    def _goes_on(latest: PlanRecord) -> bool:
+        """Whether a list change stops something: a plan that is not approved, or a next part that would come."""
+        return not latest.series_ended and (on_list_changed(latest.state).discard_decisions or latest.more_mail)
 
     @staticmethod
     def _continues(latest: PlanRecord, current: BuildList) -> bool:
-        return latest.state is PlanState.BUILDING and latest.list_version == current.version
+        return latest.state is PlanState.BUILDING and not latest.series_ended and latest.list_version == current.version
 
     async def _build(self, plan: PlanRecord, current: BuildList) -> BuildResult:
+        if not await self._store.hold_build(plan.plan_id, self._run_id, plan.cursor):
+            return BuildResult(BuildStatus.PAUSED)  # another instance builds this plan
         if plan.cursor is None:
             await self._store.record_estimate(plan.plan_id, await asyncio.to_thread(self._mail.estimate_in_scope))
         try:
@@ -380,7 +417,7 @@ class ResortBuild:
         except _Cancelled:
             return BuildResult(BuildStatus.CANCELLED)
         not_looked_at = await asyncio.to_thread(self._mail.count_after, cursor) if checked >= plan.cap else 0
-        if not await self._store.complete_build(plan.plan_id, not_looked_at=not_looked_at):
+        if not await self._store.close_part(plan.plan_id, self._run_id, not_looked_at=not_looked_at, stopped_by=None):
             return BuildResult(BuildStatus.CANCELLED)
         numbers = PlanNumbers(checked, auto, review, unclear, not_looked_at)
         logger.info(
@@ -417,24 +454,27 @@ class ResortBuild:
             for candidate in page:
                 if checked >= plan.cap:
                     break
-                await self._still_current(plan)
-                result = await self._look(plan, candidate, lookup, names, rejected)
+                await self._still_ours(plan, cursor)
+                result = await self._look(plan, candidate, cursor, lookup, names, rejected)
                 looked += 1
                 cursor = candidate.resume_after
                 checked, unclear = checked + result[0], unclear + result[1]
                 review, auto = review + (result[2] is PlanKind.REVIEW), auto + (result[2] is PlanKind.AUTO)
         return checked, unclear, review, auto, cursor
 
-    async def _still_current(self, plan: PlanRecord) -> None:
-        """A newer list outdates the plan at once: replace it and stop before another mail is judged (AC-33)."""
+    async def _still_ours(self, plan: PlanRecord, cursor: str | None) -> None:
+        """Before each mail: a newer list replaces the plan at once (AC-33), and only the holder judges the mail."""
         if (await self._store.current_list()).version != plan.list_version:
             await self._store.replace_plan(plan.plan_id)
             raise _Cancelled
+        if not await self._store.hold_build(plan.plan_id, self._run_id, cursor):
+            raise _Cancelled
 
-    async def _look(
+    async def _look(  # noqa: PLR0913, PLR0917
         self,
         plan: PlanRecord,
         candidate: Candidate,
+        after: str | None,
         lookup: _Lookup,
         names: dict[str, str],
         rejected: frozenset[str],
@@ -457,7 +497,14 @@ class ResortBuild:
                 item = await self._judged_item(mail, lookup, lookup.held(refs))
         kind = PlanKind.REVIEW if item is None else kind_for(item.confidence_pct, plan.threshold)
         if not await self._store.record_progress(
-            plan.plan_id, item=item, kind=kind, cursor=candidate.resume_after, checked=checked, unclear=unclear
+            plan.plan_id,
+            self._run_id,
+            item=item,
+            kind=kind,
+            after=after,
+            cursor=candidate.resume_after,
+            checked=checked,
+            unclear=unclear,
         ):
             raise _Cancelled
         return checked, unclear, None if item is None else kind

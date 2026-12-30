@@ -45,7 +45,13 @@ class Rig:
         self.chat = FakeChat()
         self.now = now
         self.actions = WebNoticeActions(
-            self.notices, PgWebLock(sessions), self.settings, self.chat, chat_id=CHAT, by=OWNER_ID, now=lambda: self.now
+            self.notices,
+            PgWebLock(sessions, "mb1"),
+            self.settings,
+            self.chat,
+            chat_id=CHAT,
+            by=OWNER_ID,
+            now=lambda: self.now,
         )
 
     async def announce(self) -> None:
@@ -234,7 +240,7 @@ async def test_given_the_lock_store_when_the_lock_is_set_twice_and_cleared_twice
     owner: asyncpg.Connection, agent_engine: AsyncEngine
 ) -> None:
     sessions: async_sessionmaker[AsyncSession] = async_sessionmaker(agent_engine, expire_on_commit=False)
-    lock = PgWebLock(sessions)
+    lock = PgWebLock(sessions, "mb1")
 
     await lock.lock(NOW)
     await lock.lock(NOW + timedelta(hours=1))  # setting it again changes nothing, not even the time
@@ -250,7 +256,7 @@ async def test_given_the_lock_store_when_the_lock_is_set_twice_then_only_the_fir
     owner: asyncpg.Connection, agent_engine: AsyncEngine
 ) -> None:
     sessions: async_sessionmaker[AsyncSession] = async_sessionmaker(agent_engine, expire_on_commit=False)
-    lock = PgWebLock(sessions)
+    lock = PgWebLock(sessions, "mb1")
 
     assert await lock.is_locked() is False
     assert await lock.lock(NOW) is True

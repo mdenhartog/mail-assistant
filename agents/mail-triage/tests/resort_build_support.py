@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from app.adapters.gmail_read import FetchedMail
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from app.adapters.judge_anthropic import TrimmedMail
+    from app.core.resort_series import PauseReason
 
 OTHER_NAME = "Other"  # the default of the "Other" setting
 ARCHIVE_NAME = "Archive"  # the default of the archive setting
@@ -53,6 +54,7 @@ CATEGORIES = (
     ListedCategory(TRAVEL, "Travel", "Tickets and bookings"),
 )
 PINNED = PinnedSenders(google_security=frozenset({"accounts.google.com"}), sign_in=frozenset({"mail.example.test"}))
+LEASE = timedelta(minutes=5)
 DAILY_TOTAL = 100
 RESERVE = 50
 
@@ -105,6 +107,7 @@ class FakeBuildStore:
         # The auto plan of each request, by the id of its review plan (``plans`` holds the review plans).
         self.auto_state: dict[uuid.UUID, PlanState] = {}
         self.auto: dict[uuid.UUID, list[ItemDraft]] = {}
+        self.leases: dict[uuid.UUID, tuple[str, datetime]] = {}  # plan -> the run that builds it, and until when
 
     def save_list(self, categories: Sequence[ListedCategory] = CATEGORIES) -> None:
         """The user saves a new list version now."""
@@ -153,7 +156,9 @@ class FakeBuildStore:
             return None
         return self.requests[-1]
 
-    async def start_plan(self, request: ResortRequest, list_version: int, cap: int) -> PlanRecord | None:
+    async def start_plan(
+        self, request: ResortRequest, list_version: int, cap: int, *, part_no: int
+    ) -> PlanRecord | None:
         """Insert the plan of a request; ``None`` when a plan is open already (the one-open-plan index)."""
         open_states = (PlanState.BUILDING, PlanState.READY, PlanState.SCHEDULED, PlanState.APPLYING)
         if any(p.state in open_states for p in self.plans) or any(s in open_states for s in self.auto_state.values()):
@@ -161,6 +166,7 @@ class FakeBuildStore:
         plan = PlanRecord(
             uuid.uuid4(), list_version, PlanState.BUILDING, None, 0, 0, 0, cap, request.request_id, request.threshold
         )
+        assert part_no == 1  # the build in parts is unit 09
         self.plans.append(plan)
         self.items[plan.plan_id] = []
         self.auto[plan.plan_id] = []
@@ -174,7 +180,7 @@ class FakeBuildStore:
         return self.plans[index]
 
     async def replace_plan(self, plan_id: uuid.UUID) -> bool:
-        plan = next(p for p in self.plans if p.plan_id == plan_id)
+        plan = self._set(plan_id, series_ended=True)
         if plan.state not in (PlanState.BUILDING, PlanState.READY):
             return False
         self._set(plan_id, state=PlanState.REPLACED)
@@ -187,11 +193,28 @@ class FakeBuildStore:
     async def record_estimate(self, plan_id: uuid.UUID, estimate: int) -> None:
         self.estimates[plan_id] = estimate
 
-    async def complete_build(self, plan_id: uuid.UUID, *, not_looked_at: int) -> bool:
+    def _building(self, plan_id: uuid.UUID) -> PlanRecord | None:
         plan = next(p for p in self.plans if p.plan_id == plan_id)
-        if plan.state is not PlanState.BUILDING:
+        return plan if plan.state is PlanState.BUILDING and not plan.series_ended else None
+
+    async def hold_build(self, plan_id: uuid.UUID, run_id: str, cursor: str | None) -> bool:
+        plan = self._building(plan_id)
+        holder, until = self.leases.get(plan_id, (run_id, self._clock()))
+        if plan is None or plan.cursor != cursor or (holder != run_id and until > self._clock()):
             return False
-        self._set(plan_id, state=PlanState.READY)
+        self.leases[plan_id] = (run_id, self._clock() + LEASE)
+        return True
+
+    def _holds(self, plan_id: uuid.UUID, run_id: str) -> bool:
+        return plan_id in self.leases and self.leases[plan_id][0] == run_id
+
+    async def close_part(
+        self, plan_id: uuid.UUID, run_id: str, *, not_looked_at: int, stopped_by: PauseReason | None
+    ) -> bool:
+        plan = self._building(plan_id)
+        if plan is None or not self._holds(plan_id, run_id) or (stopped_by is not None and plan.checked == 0):
+            return False
+        self._set(plan_id, state=PlanState.READY, more_mail=stopped_by is not None)
         self.not_looked_at[plan_id] = not_looked_at
         if self.auto_state.get(plan_id) is PlanState.BUILDING:  # the database approves the auto plan in this step
             self.auto_state[plan_id] = PlanState.SCHEDULED if self.auto[plan_id] else PlanState.REPLACED
@@ -201,10 +224,19 @@ class FakeBuildStore:
         return frozenset(m for m, v in self.rejections.items() if v == list_version)
 
     async def record_progress(  # noqa: PLR0913
-        self, plan_id: uuid.UUID, *, item: ItemDraft | None, kind: PlanKind, cursor: str, checked: int, unclear: int
+        self,
+        plan_id: uuid.UUID,
+        run_id: str,
+        *,
+        item: ItemDraft | None,
+        kind: PlanKind,
+        after: str | None,
+        cursor: str,
+        checked: int,
+        unclear: int,
     ) -> bool:
-        plan = next(p for p in self.plans if p.plan_id == plan_id)
-        if plan.state is not PlanState.BUILDING:
+        plan = self._building(plan_id)
+        if plan is None or not self._holds(plan_id, run_id) or plan.cursor != after:
             return False
         review = item is not None and kind is PlanKind.REVIEW
         auto = item is not None and kind is PlanKind.AUTO

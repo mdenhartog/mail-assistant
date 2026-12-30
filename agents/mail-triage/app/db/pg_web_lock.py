@@ -2,6 +2,8 @@
 
 The agent role may select, insert, update and delete on this one table and on nothing else in ``web_auth``
 (``app/db/grants.sql``). The table holds at most one row (a check on ``id``), so setting the lock twice is one row.
+
+The lock is a stop: it ends the series of plan parts that is not done, in the same transaction (INT-011, D9).
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.models import WebLock
+from app.db.pg_series import stop_open_series
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -24,12 +27,13 @@ ROW: Final = 1
 class PgWebLock:
     """Satisfies ``LockStore``; every call is one short transaction."""
 
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
-        """Keep the session factory."""
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], mailbox_id: str) -> None:
+        """Keep the session factory and the mailbox whose series a lock ends."""
         self._sessions = sessions
+        self._mailbox = mailbox_id
 
     async def lock(self, now: datetime) -> bool:
-        """Set the lock; ``True`` when this call set it. When it was already set nothing changes (the time stays)."""
+        """Set the lock and end the open series; ``True`` when this call set it (else the time of the lock stays)."""
         statement = (
             insert(WebLock)
             .values(id=ROW, locked_at=now)
@@ -38,6 +42,7 @@ class PgWebLock:
         )
         async with self._sessions.begin() as session:
             created = await session.execute(statement)
+            await stop_open_series(session, self._mailbox)
         return created.first() is not None
 
     async def is_locked(self) -> bool:

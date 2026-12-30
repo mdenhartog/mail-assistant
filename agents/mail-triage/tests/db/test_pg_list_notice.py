@@ -71,7 +71,7 @@ def rig(engine: AsyncEngine) -> Rig:
         actions,
         chat,
         ListNotice(store, chat, actions, chat_id=CHAT),
-        ListNoticeActions(actions, store, PgWebLock(sessions), chat, chat_id=CHAT, now=lambda: LATER),
+        ListNoticeActions(actions, store, PgWebLock(sessions, "mb1"), chat, chat_id=CHAT, now=lambda: LATER),
     )
 
 
