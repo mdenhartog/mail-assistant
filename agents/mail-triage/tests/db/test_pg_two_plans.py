@@ -178,6 +178,7 @@ async def test_given_a_scheduled_auto_plan_when_the_review_plan_is_replaced_then
     store = PgBuildStore(agent_sessions, MAILBOX)
     plan_id, category = await _started(store, cat_owner)
     await _write(store, plan_id, category, "m1", 95, PlanKind.AUTO)
+    await _write(store, plan_id, category, "m2", 60, PlanKind.REVIEW)
     await close(store, plan_id, not_looked_at=0)
 
     assert await store.replace_plan(plan_id)  # a list save replaces the pending review plan

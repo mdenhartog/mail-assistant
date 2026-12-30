@@ -37,7 +37,7 @@ from app.core.judgement import OTHER_ID, ListedCategory, NeedsAttention, file_un
 from app.core.managed import LabelRef, ManagedLabel, Role
 from app.core.pinned import pinned_kind
 from app.core.resort_plan import ModelFailures, PlanKind, PlanState, kind_for, on_list_changed
-from app.core.resort_series import Action, PauseReason, decide
+from app.core.resort_series import Action, PauseReason, decide, is_too_old
 from app.core.scope import Scope, classify, clean_display
 from app.core.sender_rules import ExtraRule, RuleFiling, RuleSkipped, SenderRules
 
@@ -141,6 +141,7 @@ class PlanRecord:
     failures: ModelFailures = field(default_factory=ModelFailures)
     checked_before: int = 0  # mails checked in the earlier parts: the cap counts the whole series
     pause_reason: PauseReason | None = None
+    asked_on: date | None = None  # the UTC day of the request; ``None`` without one
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,7 +388,14 @@ class ResortBuild:
             latest = await self._start(current) or await self._next_part(latest)
         if latest is None or not self._continues(latest, current):
             return BuildResult(BuildStatus.IDLE)
+        if latest.asked_on is not None and is_too_old(latest.asked_on, await self._store.today()):
+            return await self._drop(latest, PauseReason.EXPIRED)
         return await self._build(latest, current)
+
+    async def _drop(self, plan: PlanRecord, reason: PauseReason) -> BuildResult:
+        """End the series while its part is still being built: nobody was shown that part, so it goes too."""
+        await self._store.end_series(plan.plan_id, reason)
+        return BuildResult(BuildStatus.CANCELLED)
 
     async def _replace_for_new_request(self, latest: PlanRecord | None) -> PlanRecord | None:
         """A newer request replaces the pending ``review`` plan (and its ``auto`` plan while that is still building)."""
@@ -415,15 +423,16 @@ class ResortBuild:
         if decision.action is Action.START_NEXT_PART:
             request = ResortRequest(last.request_id, last.threshold)
             return await self._store.start_plan(request, last.list_version, last.cap, part_no=last.part_no + 1)
-        if decision.reason is PauseReason.EXPIRED:
-            await self._store.end_series(last.plan_id, PauseReason.EXPIRED)
+        lost = series.paused_by is PauseReason.CURSOR_LOST
+        if decision.reason is not None and (lost or decision.reason is PauseReason.EXPIRED):
+            await self._store.end_series(last.plan_id, decision.reason)
         elif decision.action is Action.WAIT and decision.reason is not None and series.more_mail:
             await self._say_why(last, decision.reason)
         return None
 
     async def _say_why(self, last: PlanRecord, reason: PauseReason) -> None:
-        """Store why the next part waits; a lost position stays the reason until the series ends."""
-        if last.pause_reason not in {reason, PauseReason.CURSOR_LOST}:
+        """Store why the next part waits."""
+        if last.pause_reason is not reason:
             await self._store.record_pause(last.plan_id, reason)
 
     @staticmethod
@@ -450,13 +459,19 @@ class ResortBuild:
             stopped_by = pause.reason
         except CursorLost:
             logger.warning("the position of the plan build is lost; it does not start again from the top")
-            stopped_by = PauseReason.CURSOR_LOST
+            stopped_by = PauseReason.CURSOR_LOST  # the next run ends the series
         except _Cancelled:
             return BuildResult(BuildStatus.CANCELLED)
         if stopped_by is PauseReason.PACE or (stopped_by is not None and done.checked == 0):
-            await self._store.record_pause(plan.plan_id, stopped_by)  # the same part goes on later
-            return BuildResult(BuildStatus.PAUSED)
+            return await self._pause(plan, stopped_by)
         return await self._close(plan, current, done, stopped_by)
+
+    async def _pause(self, plan: PlanRecord, reason: PauseReason) -> BuildResult:
+        """Leave the part open, so that it goes on later; without a position there is nothing to go on from."""
+        if reason is PauseReason.CURSOR_LOST:
+            return await self._drop(plan, PauseReason.ENDED)
+        await self._store.record_pause(plan.plan_id, reason)
+        return BuildResult(BuildStatus.PAUSED)
 
     async def _close(
         self, plan: PlanRecord, current: BuildList, done: _Progress, stopped_by: PauseReason | None

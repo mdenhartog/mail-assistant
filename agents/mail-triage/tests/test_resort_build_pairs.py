@@ -186,7 +186,7 @@ async def test_mail_text_that_demands_confidence_100_changes_only_the_validated_
     items = {i.message_id: i for i in rig.store.items_of(rig.store.plan())}
     assert steered not in items  # Finance stays Finance: the text changed nothing
     assert refused not in items  # 100 is outside 0..1, so the answer is invalid and the mail stays
-    assert rig.store.plan().state is PlanState.READY
+    assert rig.store.plan().state is PlanState.REPLACED  # closed, with nothing to review
 
 
 async def test_a_stored_confidence_is_the_validated_number_of_the_answer() -> None:

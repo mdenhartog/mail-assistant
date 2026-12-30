@@ -554,6 +554,9 @@ class ResortApply:
     async def _report(self, plan_id: uuid.UUID) -> None:
         counts = await self._store.item_counts(plan_id)
         await self._store.remove_applied_items(plan_id)
+        if not any(counts.get(state) for state in (ItemState.APPLIED, ItemState.SKIPPED, ItemState.FAILED)):
+            logger.info("plan finished with nothing approved plan=%s", plan_id)
+            return
         empty = await self._count_empty_labels(plan_id)
         text = (
             f"Plan applied: {counts.get(ItemState.APPLIED, 0)} moved, {counts.get(ItemState.SKIPPED, 0)} skipped"

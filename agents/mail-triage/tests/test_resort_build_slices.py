@@ -36,7 +36,7 @@ async def test_a_run_looks_at_a_bounded_number_of_mails_and_the_next_run_goes_on
     last = await rig.build.run_once()
 
     assert last.status is BuildStatus.READY
-    assert (rig.store.plan().state, rig.store.plan().checked) == (PlanState.READY, 25)
+    assert (rig.store.plan().state, rig.store.plan().checked) == (PlanState.REPLACED, 25)  # all move by themselves
     assert rig.judge.calls == 25  # no mail judged twice
     assert len(rig.store.items_of(rig.store.plan())) == 25
 

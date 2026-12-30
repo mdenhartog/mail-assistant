@@ -28,7 +28,10 @@ STOPPED: Final = "Stopped. Mails that were already moved stay where they are; no
 TOO_LATE: Final = (
     "Too late to cancel: the waiting time is over, so the move has started or is done. Nothing was cancelled."
 )
-NOT_WAITING: Final = "This approval is no longer waiting. Nothing was changed."
+NOT_WAITING: Final = (
+    "This part is no longer waiting, so there was nothing to cancel. No new part starts; "
+    "a part that has its own message is cancelled there."
+)
 ALREADY_DONE: Final = "Already done. Nothing was changed."
 EXPIRED: Final = "Expired. Nothing was changed."
 OTHER_CHAT: Final = "A button from another chat was ignored. Nothing was changed."
