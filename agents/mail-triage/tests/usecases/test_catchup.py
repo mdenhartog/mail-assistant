@@ -12,9 +12,10 @@ import pytest
 from app.adapters.gmail_read import FetchedMail
 from app.adapters.judge_anthropic import DailyBudget, ModelUnavailable, TrimmedMail
 from app.core.alert_state import AlertState
+from app.core.budget_pace import BUDGET_RESERVE
 from app.core.judgement import Judgement, JudgingList, ListedCategory, NeedsAttention
 from app.core.pinned import PinnedSenders
-from app.usecases.catchup import BACKLOG_ALERT_LIMIT, BUDGET_RESERVE, RUN_LIMIT, CatchUp, CatchUpState
+from app.usecases.catchup import BACKLOG_ALERT_LIMIT, RUN_LIMIT, CatchUp, CatchUpState
 from app.usecases.triage import MAX_ATTEMPTS, Claim, FilingEntry, Outcome
 from tests.usecases.fakes_labels import FakeLabelBook
 from tests.usecases.fakes_policy import FakePolicySource

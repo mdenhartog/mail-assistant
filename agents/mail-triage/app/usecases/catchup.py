@@ -18,6 +18,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Protocol
 
 from app.adapters.judge_anthropic import ModelUnavailable, trim_mail
+from app.core.budget_pace import BUDGET_RESERVE, CALLS_PER_MAIL
 from app.core.judgement import NeedsAttention
 from app.core.mail_errors import LabelWritesHeld
 from app.core.scope import Scope
@@ -48,8 +49,6 @@ logger = logging.getLogger(__name__)
 
 BACKLOG_ALERT_LIMIT = 5  # alerts the whole catch-up may create; urgent mail beyond it goes to the daily overview
 RUN_LIMIT = 20  # mails per run, so one run stays short and the minute cycle keeps serving new mail and Telegram
-BUDGET_RESERVE = 50  # model calls a day that stay for new mail (of the 200); fixed in code, like the quiet hours
-CALLS_PER_MAIL = 2  # the small model, and the large one when the small one is unsure
 INBOX = "INBOX"
 UNREAD = "UNREAD"
 

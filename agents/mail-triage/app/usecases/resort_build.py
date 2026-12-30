@@ -26,13 +26,13 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
 from app.adapters.judge_anthropic import ModelUnavailable, trim_mail
+from app.core.budget_pace import BUDGET_RESERVE, CALLS_PER_MAIL
 from app.core.judgement import OTHER_ID, ListedCategory, NeedsAttention, file_under
 from app.core.managed import LabelRef, ManagedLabel, Role
 from app.core.pinned import pinned_kind
 from app.core.resort_plan import PlanKind, PlanState, build_may_start, kind_for, on_list_changed
 from app.core.scope import Scope, classify, clean_display
 from app.core.sender_rules import ExtraRule, RuleFiling, RuleSkipped, SenderRules
-from app.usecases.catchup import BUDGET_RESERVE, CALLS_PER_MAIL
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence

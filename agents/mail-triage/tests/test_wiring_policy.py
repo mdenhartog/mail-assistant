@@ -8,11 +8,11 @@ from typing import Any
 import httpx
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.budget_pace import BUDGET_RESERVE
 from app.db.engine import DatabaseTls, make_engine
 from app.db.pg_list_sync import PgLabelBook
 from app.db.pg_policy_source import PgPolicySource
 from app.settings import load_settings
-from app.usecases.catchup import BUDGET_RESERVE
 from app.usecases.settings_dialog import SettingsDialog
 from app.usecases.web_notice_actions import WebNoticeActions
 from app.wiring import build_runner
