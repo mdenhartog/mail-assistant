@@ -23,6 +23,7 @@ from app.usecases.approval_notice import CancelOutcome, ScheduledPlan
 
 if TYPE_CHECKING:
     import uuid
+    from collections.abc import Awaitable, Callable
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -66,13 +67,14 @@ class PgApprovalStore:
             .scalar_subquery()
         )
         review = aliased(Plan)
-        waiting = (  # items of the request's review plan that wait for the user; only an ``auto`` plan has one
+        waiting = (  # items of the part's review plan that wait for the user; only an ``auto`` plan has one
             select(func.count())
             .select_from(PlanItem)
             .join(review, and_(review.mailbox_id == PlanItem.mailbox_id, review.id == PlanItem.plan_id))
             .where(
                 review.mailbox_id == Plan.mailbox_id,
                 review.request_id == Plan.request_id,
+                review.part_no == Plan.part_no,
                 review.kind == PlanKind.REVIEW.value,
                 Plan.kind == PlanKind.AUTO.value,
                 PlanItem.state == "pending",
@@ -97,32 +99,44 @@ class PgApprovalStore:
             if after is not None
         ]
 
-    async def mark_announced(self, plan_id: uuid.UUID) -> None:
-        """Remember that the notice of the plan was sent."""
-        statement = (
-            update(Plan).where(Plan.mailbox_id == self._mailbox, Plan.id == plan_id).values(announced_at=func.now())
-        )
-        async with self._sessions.begin() as session:
-            await session.execute(statement)
-
-    async def cancel_before_start(self, plan_id: uuid.UUID) -> CancelOutcome:
-        """``scheduled`` to ``cancelled`` while the database clock is before ``apply_after``; else say why not.
-
-        The user said stop: the series ends in every case, also when it is too late for this part.
-        """
-        mine = and_(Plan.mailbox_id == self._mailbox, Plan.id == plan_id)
-        cancel = (
+    async def announce(self, plan_id: uuid.UUID, send: Callable[[], Awaitable[object]]) -> bool:
+        """Mark the plan and run ``send`` in one transaction: a second instance waits, a failed send leaves no mark."""
+        mark = (
             update(Plan)
-            .where(mine, Plan.state == PlanState.SCHEDULED.value, Plan.apply_after > func.now())
-            .values(state=PlanState.CANCELLED.value, apply_lease_until=None)
+            .where(
+                Plan.mailbox_id == self._mailbox,
+                Plan.id == plan_id,
+                Plan.state == PlanState.SCHEDULED.value,
+                Plan.announced_at.is_(None),
+            )
+            .values(announced_at=func.now())
             .returning(Plan.id)
         )
         async with self._sessions.begin() as session:
+            if (await session.execute(mark)).first() is None:
+                return False
+            await send()
+            return True
+
+    async def cancel(self, plan_id: uuid.UUID) -> CancelOutcome:
+        """Cancel a plan that still waits before ``apply_after`` or that is ``applying``; else say why not.
+
+        The user said stop: the series ends in every case, also when it is too late for this part. The plan row is
+        locked while it is judged, so a claim or a batch of the apply comes before or after, never in between.
+        """
+        mine = and_(Plan.mailbox_id == self._mailbox, Plan.id == plan_id)
+        found = select(Plan.state, Plan.apply_after > func.now()).where(mine).with_for_update()
+        cancel = update(Plan).where(mine).values(state=PlanState.CANCELLED.value, apply_lease_until=None)
+        async with self._sessions.begin() as session:
             await end_series(session, self._mailbox, plan_id, PauseReason.ENDED)
-            if (await session.execute(cancel)).first() is not None:
-                return CancelOutcome.CANCELLED
-            state = (await session.execute(select(Plan.state).where(mine))).scalar_one_or_none()
-        return CancelOutcome.TOO_LATE if state == PlanState.SCHEDULED.value else CancelOutcome.NOT_SCHEDULED
+            row = (await session.execute(found)).first()
+            state, waits = row if row is not None else (None, False)
+            if state == PlanState.SCHEDULED.value and not waits:
+                return CancelOutcome.TOO_LATE
+            if state not in {PlanState.SCHEDULED.value, PlanState.APPLYING.value}:
+                return CancelOutcome.NOT_SCHEDULED
+            await session.execute(cancel)
+            return CancelOutcome.CANCELLED if state == PlanState.SCHEDULED.value else CancelOutcome.STOPPED
 
     async def cancel_open_plans(self) -> int:
         """Every ``scheduled`` or ``applying`` plan of the mailbox to ``cancelled``; return how many."""

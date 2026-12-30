@@ -24,6 +24,7 @@ _ACTIONS: Final = frozenset({CANCEL, LOCK, MOVE_BACK})
 _NONCE: Final = re.compile(r"[A-Za-z0-9_-]{22,40}")  # 10 + 1 + 40 stays under Telegram's 64 bytes of callback data
 
 CANCELLED: Final = "Cancelled. Nothing was moved."
+STOPPED: Final = "Stopped. Mails that were already moved stay where they are; nothing else moves."
 TOO_LATE: Final = (
     "Too late to cancel: the waiting time is over, so the move has started or is done. Nothing was cancelled."
 )

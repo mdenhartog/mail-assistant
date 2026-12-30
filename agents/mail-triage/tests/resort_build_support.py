@@ -37,7 +37,6 @@ from category_policy.kinds import Kind
 from tests.fakes.budget_ledger import BudgetLedger
 from tests.fakes.fake_clock import FakeClock
 from tests.fakes.fake_gmail import FakeGmail
-from tests.fakes.fake_telegram import FakeTelegram
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -238,6 +237,8 @@ class FakeBuildStore:
         self._set(plan_id, state=PlanState.READY, more_mail=stopped_by is not None, pause_reason=stopped_by)
         self.closed_on[plan_id] = self._clock().date()
         self.not_looked_at[plan_id] = not_looked_at
+        if stopped_by is not None and not self.items[plan_id]:  # nothing to review: the series goes on
+            self._set(plan_id, state=PlanState.REPLACED)
         if self.auto_state.get(plan_id) is PlanState.BUILDING:  # the database approves the auto plan in this step
             self.auto_state[plan_id] = PlanState.SCHEDULED if self.auto[plan_id] else PlanState.REPLACED
         return True
@@ -412,13 +413,10 @@ class ScriptedJudge:
 class FakeTips:
     """The tip writer: records the plan and the list it was asked for."""
 
-    def __init__(self, telegram: FakeTelegram) -> None:
-        self._telegram = telegram
+    def __init__(self) -> None:
         self.calls: list[tuple[uuid.UUID, tuple[str, ...]]] = []
-        self.seen_texts: list[int] = []  # how many notices were out when each write started
 
     async def write(self, plan_id: uuid.UUID, categories: Sequence[ListedCategory]) -> int:
-        self.seen_texts.append(len(self._telegram.texts))
         self.calls.append((plan_id, tuple(c.category_id for c in categories)))
         return 0
 
@@ -434,8 +432,7 @@ class Rig:
         self.store = FakeBuildStore(self.clock, self.gmail)
         self.ledger = BudgetLedger(self.clock, daily_total=daily_total, reserve=RESERVE)
         self.judge = ScriptedJudge(ledger=self.ledger)
-        self.telegram = FakeTelegram()
-        self.tips = FakeTips(self.telegram)
+        self.tips = FakeTips()
         self.finance_label = self.gmail.add_label("Finance")
         self.travel_label = self.gmail.add_label("Travel")
         self.paced_calls: int | None = None  # the calls the pace leaves now; ``None`` when it is no limit
@@ -449,7 +446,6 @@ class Rig:
             mailbox=self.mailbox,
             judge=self.judge,
             store=self.store,
-            notifier=self.telegram,
             tips=self.tips,
             budget=self,
             now=self.clock,

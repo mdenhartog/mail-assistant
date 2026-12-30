@@ -56,6 +56,7 @@ from app.db.pg_policy_source import PgPolicySource
 from app.db.pg_refile import PgRefileStore
 from app.db.pg_resort import PgApplyStore, PgBuildStore, PgTipStore
 from app.db.pg_security_events import PgSecurityEvents
+from app.db.pg_series_notice import PgSeriesNoticeStore
 from app.db.pg_settings_store import PgSettingsStore
 from app.db.pg_store import PgStore
 from app.db.pg_update_cursor import PgUpdateCursor
@@ -80,7 +81,7 @@ from app.usecases.refile_report import RefileReportService
 from app.usecases.reply import ReplyService
 from app.usecases.resort_apply import ResortApply
 from app.usecases.resort_build import ResortBuild
-from app.usecases.resort_notice import TelegramApplyNotifier
+from app.usecases.resort_notice import SeriesNotice, TelegramApplyNotifier
 from app.usecases.settings_dialog import SettingsDialog
 from app.usecases.snooze import SnoozeService
 from app.usecases.telegram_actions import TelegramActions
@@ -313,7 +314,6 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
             mailbox=build_mailbox,
             judge=judge(plan_budget),
             store=PgBuildStore(sessions, settings.mailbox_id),
-            notifier=notifier,
             tips=PlanTips(
                 model=AnthropicTips(
                     client=client,
@@ -328,6 +328,7 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
             pinned=settings.pinned_senders,
             cap=settings.plan_cap,
         ),
+        series_notice=SeriesNotice(PgSeriesNoticeStore(sessions, settings.mailbox_id), outbox),
         resort_apply=ResortApply(
             mailbox=apply_mailbox,
             store=apply_store,

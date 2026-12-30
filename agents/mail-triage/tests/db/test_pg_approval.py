@@ -16,7 +16,7 @@ from app.db.pg_approval import PgApprovalStore, PgMoveBackRequests
 from app.db.pg_resort import PgApplyStore
 from app.usecases.approval_notice import CancelOutcome
 from tests.db.conftest import AGENT_ROLE
-from tests.db.resort_support import MAILBOX, agent_sessions
+from tests.db.resort_support import MAILBOX, agent_sessions, sent
 from tests.db.test_pg_resort_apply import scheduled_plan
 
 if TYPE_CHECKING:
@@ -46,7 +46,8 @@ async def test_given_a_delayed_plan_when_listed_then_it_is_unannounced_with_its_
     assert (plan.plan_id, plan.mail_count) == (plan_id, 4)
     assert plan.apply_after > datetime.now(UTC)
 
-    await store.mark_announced(plan_id)
+    assert await store.announce(plan_id, sent)
+    assert not await store.announce(plan_id, sent)
 
     assert await store.unannounced() == []
 
@@ -67,7 +68,7 @@ async def test_given_a_delayed_plan_when_cancelled_before_the_start_then_it_ends
     store = PgApprovalStore(agent_sessions, MAILBOX)
     plan_id = await delayed(cat_owner)
 
-    outcomes = await asyncio.gather(store.cancel_before_start(plan_id), store.cancel_before_start(plan_id))
+    outcomes = await asyncio.gather(store.cancel(plan_id), store.cancel(plan_id))
 
     assert sorted(o.value for o in outcomes) == ["cancelled", "not_scheduled"]
     assert await cat_owner.fetchval("select state from categories.plan") == "cancelled"
@@ -79,7 +80,7 @@ async def test_given_the_start_has_passed_when_cancelled_then_too_late_and_the_p
     store = PgApprovalStore(agent_sessions, MAILBOX)
     plan_id = await delayed(cat_owner, minutes=-1)  # the start was a minute ago by the database clock
 
-    assert await store.cancel_before_start(plan_id) is CancelOutcome.TOO_LATE
+    assert await store.cancel(plan_id) is CancelOutcome.TOO_LATE
     assert await cat_owner.fetchval("select state from categories.plan") == "scheduled"
 
 
@@ -89,7 +90,7 @@ async def test_given_an_applied_plan_when_cancelled_then_not_scheduled(
     store = PgApprovalStore(agent_sessions, MAILBOX)
     plan_id = await scheduled_plan(cat_owner, state="applied")
 
-    assert await store.cancel_before_start(plan_id) is CancelOutcome.NOT_SCHEDULED
+    assert await store.cancel(plan_id) is CancelOutcome.NOT_SCHEDULED
 
 
 async def test_given_scheduled_and_applying_plans_when_the_open_plans_are_cancelled_then_all_end_cancelled(
@@ -155,7 +156,7 @@ async def test_given_a_delayed_plan_that_was_never_announced_when_it_is_due_then
     assert not await applies.claim(plan_id, "run-a")
     assert await cat_owner.fetchval("select state from categories.plan") == "scheduled"
 
-    await approvals.mark_announced(plan_id)
+    assert await approvals.announce(plan_id, sent)
 
     assert await applies.claim(plan_id, "run-a")
 
@@ -174,6 +175,6 @@ async def test_given_a_start_one_minute_away_when_cancelled_then_the_database_cl
     store = PgApprovalStore(agent_sessions, MAILBOX)
     plan_id = await delayed(cat_owner, minutes=1)  # the start is one minute away by the database clock
 
-    outcome = await store.cancel_before_start(plan_id)
+    outcome = await store.cancel(plan_id)
 
     assert outcome is CancelOutcome.CANCELLED

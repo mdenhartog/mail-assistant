@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from app.adapters.telegram_inbox import Command
 from app.core import approval_text
@@ -17,6 +18,9 @@ from app.usecases.approval_notice import (
 )
 from app.usecases.telegram_actions import TelegramActions
 from tests.list_notice_support import CHAT, FakeActionStore, FakeLock, Nonces, RecordingChat
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 NOW = datetime(2026, 11, 14, 9, 0, tzinfo=UTC)
 DELAY = timedelta(minutes=15)
@@ -55,10 +59,17 @@ class FakePlanStore:
             if s == "scheduled" and p not in self.announced
         ]
 
-    async def mark_announced(self, plan_id: uuid.UUID) -> None:
+    async def announce(self, plan_id: uuid.UUID, send: Callable[[], Awaitable[object]]) -> bool:
+        if plan_id in self.announced or self.states.get(plan_id) != "scheduled":
+            return False
+        await send()
         self.announced.add(plan_id)
+        return True
 
-    async def cancel_before_start(self, plan_id: uuid.UUID) -> CancelOutcome:
+    async def cancel(self, plan_id: uuid.UUID) -> CancelOutcome:
+        if self.states.get(plan_id) == "applying":
+            self.states[plan_id] = "cancelled"
+            return CancelOutcome.STOPPED
         if self.states.get(plan_id) != "scheduled":
             return CancelOutcome.NOT_SCHEDULED
         if self.clock[0] >= self.after[plan_id]:

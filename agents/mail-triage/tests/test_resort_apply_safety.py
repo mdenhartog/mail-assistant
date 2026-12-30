@@ -141,8 +141,9 @@ async def test_a_scheduled_plan_is_cancelled_instead_of_started_while_locked() -
     assert rig.modifies() == 0
 
 
-async def test_a_plan_cancelled_during_the_apply_stops_before_the_next_batch() -> None:
-    rig = ApplyRig(batch_size=1)
+@pytest.mark.parametrize("batch_size", [1, 50])
+async def test_a_plan_cancelled_during_the_apply_stops_before_the_next_mail(batch_size: int) -> None:
+    rig = ApplyRig(batch_size=batch_size)
     mails = [rig.mail(("INBOX", rig.finance)) for _ in range(3)]
     plan = rig.store.add_plan([item(m, FINANCE, TRAVEL) for m in mails])
 

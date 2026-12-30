@@ -216,7 +216,7 @@ class ApplyStore(Protocol):
         """``scheduled`` to ``applying``, or take over an ``applying`` plan whose lease ended; one caller wins."""
         ...
 
-    async def begin_batch(self, plan_id: uuid.UUID, run_id: str) -> bool:
+    async def hold_apply(self, plan_id: uuid.UUID, run_id: str) -> bool:
         """True while the plan is still ``applying`` and this run holds the lease; renews the lease."""
         ...
 
@@ -400,8 +400,11 @@ class ResortApply:
             return False
         return True
 
-    async def _run_batch(self, plan_id: uuid.UUID, waiting: set[str]) -> bool:
-        """Apply the next batch of approved items; false when none is left. Items that fail join ``waiting``."""
+    async def _run_batch(self, plan_id: uuid.UUID, run_id: str, waiting: set[str]) -> bool:
+        """Apply the next batch of approved items; false when none is left. Items that fail join ``waiting``.
+
+        Before each mail the plan must still be ours: after a Cancel, Undo or Lock no further move starts (SAC-13).
+        """
         found = await self._store.next_items(plan_id, self._batch + len(waiting))
         items = [one for one in found if one.message_id not in waiting][: self._batch]
         if not items:
@@ -411,6 +414,8 @@ class ResortApply:
         names = await asyncio.to_thread(self._mail.label_names)
         view = _View(labels, names)
         for one in items:
+            if not await self._store.hold_apply(plan_id, run_id):
+                break  # the caller finds out why
             if not await self._apply_item(plan_id, one, view):
                 waiting.add(one.message_id)
         return True
@@ -423,10 +428,10 @@ class ResortApply:
                 await self._store.cancel(plan_id)
                 logger.info("apply stopped by the lock plan=%s", plan_id)
                 return
-            if not await self._store.begin_batch(plan_id, run_id):
+            if not await self._store.hold_apply(plan_id, run_id):
                 logger.info("apply stopped: the plan is no longer ours plan=%s", plan_id)
                 return
-            if not await self._run_batch(plan_id, waiting):
+            if not await self._run_batch(plan_id, run_id, waiting):
                 break
         if waiting:
             # The plan stays ``applying`` and its lease ends by itself: the next run is the next try for these items.

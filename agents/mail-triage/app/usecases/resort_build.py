@@ -68,7 +68,6 @@ __all__ = [
     "PlanRecord",
     "ResortBuild",
     "ResortRequest",
-    "plan_ready_text",
 ]
 
 logger = logging.getLogger(__name__)
@@ -94,7 +93,7 @@ class BuildStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class PlanNumbers:
-    """The counts the notice carries."""
+    """The counts of a part."""
 
     checked: int
     to_move: int  # items of the ``auto`` plan: they move on their own after the wait
@@ -326,29 +325,12 @@ class BuildStore(Protocol):
         ...
 
 
-class BuildNotifier(Protocol):
-    """Telegram, plain note."""
-
-    async def say(self, text: str) -> None:
-        """Send a plain note."""
-        ...
-
-
 class BuildTips(Protocol):
     """The tips of a ready ``review`` plan (``PlanTips``)."""
 
     async def write(self, plan_id: uuid.UUID, categories: Sequence[ListedCategory]) -> int:
         """Store a tip per category with items below the threshold; how many were stored."""
         ...
-
-
-def plan_ready_text(numbers: PlanNumbers) -> str:
-    """The notice: numbers and fixed words only, never a sender, subject or category name (AC-18)."""
-    return (
-        f"Sort again is ready: {numbers.checked} mails checked. {numbers.to_move} move on their own after the wait "
-        f"(you can cancel before then), {numbers.to_review} wait for your review in the web app. "
-        f"{numbers.unclear} unclear, {numbers.not_looked_at} not looked at."
-    )
 
 
 class _Pause(Exception):  # noqa: N818 - control flow inside this module only
@@ -372,7 +354,6 @@ class ResortBuild:
         mailbox: BuildMailbox,
         judge: BuildJudge,
         store: BuildStore,
-        notifier: BuildNotifier,
         tips: BuildTips,
         budget: CallBudget,
         now: Callable[[], datetime],
@@ -384,7 +365,6 @@ class ResortBuild:
         self._mail = mailbox
         self._judge = judge
         self._store = store
-        self._notifier = notifier
         self._tips = tips
         self._budget = budget
         self._now = now
@@ -481,7 +461,7 @@ class ResortBuild:
     async def _close(
         self, plan: PlanRecord, current: BuildList, done: _Progress, stopped_by: PauseReason | None
     ) -> BuildResult:
-        """Close the part with the mails checked so far, tell the user and write the tips."""
+        """Close the part with the mails checked so far and write the tips; ``SeriesNotice`` tells the user."""
         at_cap = plan.checked_before + done.checked >= plan.cap
         not_looked_at = await asyncio.to_thread(self._mail.count_after, done.cursor) if at_cap else 0
         if not await self._store.close_part(
@@ -499,8 +479,7 @@ class ResortBuild:
             not_looked_at,
             "end" if stopped_by is None else stopped_by.value,
         )
-        await self._notifier.say(plan_ready_text(numbers))
-        await self._tips.write(plan.plan_id, current.categories)  # after the notice: a help, never part of the plan
+        await self._tips.write(plan.plan_id, current.categories)  # after the close: a help, never part of the plan
         return BuildResult(BuildStatus.READY, numbers)
 
     async def _scan(self, plan: PlanRecord, current: BuildList, done: _Progress) -> None:

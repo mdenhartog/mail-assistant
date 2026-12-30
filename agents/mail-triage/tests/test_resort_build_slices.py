@@ -28,7 +28,6 @@ async def test_a_run_looks_at_a_bounded_number_of_mails_and_the_next_run_goes_on
 
     assert first.status is BuildStatus.PAUSED
     assert (rig.store.plan().state, rig.store.plan().checked, rig.judge.calls) == (PlanState.BUILDING, 10, 10)
-    assert rig.telegram.texts == []  # nothing is announced before the plan is ready
 
     second = await rig.build.run_once()
 
@@ -40,7 +39,6 @@ async def test_a_run_looks_at_a_bounded_number_of_mails_and_the_next_run_goes_on
     assert (rig.store.plan().state, rig.store.plan().checked) == (PlanState.READY, 25)
     assert rig.judge.calls == 25  # no mail judged twice
     assert len(rig.store.items_of(rig.store.plan())) == 25
-    assert len(rig.telegram.texts) == 1  # one "plan ready" notice
 
 
 async def test_a_plan_with_exactly_as_many_mails_as_the_slice_is_ready_at_once_and_a_second_run_does_nothing() -> None:

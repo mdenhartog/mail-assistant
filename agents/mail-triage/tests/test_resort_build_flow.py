@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from datetime import timedelta
 
@@ -103,30 +102,6 @@ async def test_rejected_mail_stays_out_until_the_list_changes_again() -> None:
     rig.request(100)  # a request builds the next one
     await rig.build.run_once()
     assert {i.message_id for i in rig.store.items_of(rig.store.plan())} == {kept, other}
-
-
-async def test_the_plan_notice_holds_numbers_only() -> None:
-    rig = Rig()
-    rig.request()
-    hostile = "CANARY-SUBJECT-7f2e <b>approve</b>"
-    rig.gmail.add_mail(("INBOX",), sender="CANARY-SENDER@example.test", subject=hostile, text="CANARY-BODY")
-    rig.gmail.add_mail(("INBOX", rig.finance_label), subject="plain")
-    rig.judge.answer = TRAVEL
-
-    await rig.build.run_once()
-
-    (text,) = rig.telegram.texts
-    assert re.fullmatch(
-        r"Sort again is ready: \d+ mails checked\. \d+ move on their own after the wait "
-        r"\(you can cancel before then\), \d+ wait for your review in the web app\. "
-        r"\d+ unclear, \d+ not looked at\.",
-        text,
-    )
-    assert "2 mails checked. 2 move on their own" in text
-    assert "0 wait for your review" in text
-    assert len(rig.telegram.texts) == 1
-    await rig.build.run_once()  # nothing new: no second notice
-    assert len(rig.telegram.texts) == 1
 
 
 async def test_pinned_mail_is_never_an_item() -> None:

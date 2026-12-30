@@ -61,6 +61,10 @@ async def seed_approval(owner: asyncpg.Connection, plan_id: uuid.UUID, channel: 
     )
 
 
+async def sent() -> None:
+    """Telegram took the notice."""
+
+
 async def _cursor(store: PgBuildStore) -> str | None:
     plan = await store.latest_plan()
     return None if plan is None else plan.cursor
@@ -92,4 +96,4 @@ async def close(
     return await store.close_part(plan_id, RUN, not_looked_at=not_looked_at, stopped_by=stopped_by)
 
 
-__all__ = ["MAILBOX", "OTHER_ID", "RUN", "agent_sessions", "close", "progress", "seed_approval", "seed_list"]
+__all__ = ["MAILBOX", "OTHER_ID", "RUN", "agent_sessions", "close", "progress", "seed_approval", "seed_list", "sent"]

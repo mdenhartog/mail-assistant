@@ -299,7 +299,7 @@ async def test_given_a_position_that_is_not_the_stored_one_when_it_is_held_or_wr
 
 
 async def _cancel(series: Series, sessions: Sessions) -> None:
-    await PgApprovalStore(sessions, MAILBOX).cancel_before_start(await series.auto_id())
+    await PgApprovalStore(sessions, MAILBOX).cancel(await series.auto_id())
 
 
 async def _lock(series: Series, sessions: Sessions) -> None:
@@ -347,7 +347,7 @@ async def test_given_an_applying_part_when_cancel_comes_too_late_then_it_finishe
     await series.closed_part()
     await series.owner.execute("update categories.plan set apply_after = now() where kind = 'auto'")
 
-    outcome = await PgApprovalStore(instances[1], MAILBOX).cancel_before_start(await series.auto_id())
+    outcome = await PgApprovalStore(instances[1], MAILBOX).cancel(await series.auto_id())
 
     assert outcome is CancelOutcome.TOO_LATE
     assert ("auto", 1, "scheduled", "ended") in await series.plans()
@@ -508,7 +508,7 @@ async def test_given_a_crash_while_the_part_closes_when_the_next_run_starts_then
 
     await series.owner.execute("grant execute on function categories.approve_system_plan(uuid) to mail_triage_runtime")
     assert await series.store.close_part(plan.plan_id, RUN, not_looked_at=0, stopped_by=PauseReason.BUDGET)
-    assert await series.plans() == [("auto", 1, "scheduled", None), ("review", 1, "ready", None)]
+    assert await series.plans() == [("auto", 1, "scheduled", None), ("review", 1, "replaced", None)]
 
 
 # What the build stores and reads for the rules of the series (unit 06).
@@ -558,7 +558,7 @@ async def test_given_a_series_when_its_state_is_read_then_it_covers_every_part_a
     assert state is not None
     today = datetime.now(UTC).date()
     assert (state.started_on, state.part_closed_on) == (today, today)
-    assert sorted(state.part_plans) == sorted((PlanState.SCHEDULED, PlanState.READY))
+    assert sorted(state.part_plans) == sorted((PlanState.SCHEDULED, PlanState.REPLACED))
     assert (state.checked, state.cap, state.more_mail) == (3, CAP, True)
     assert (state.paused_by, state.ended_by) == (PauseReason.PACE, None)
 

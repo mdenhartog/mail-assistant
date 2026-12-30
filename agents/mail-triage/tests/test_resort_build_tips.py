@@ -28,13 +28,3 @@ async def test_given_a_build_that_pauses_or_is_replaced_then_no_tips_are_written
 
     assert result.status is BuildStatus.PAUSED
     assert rig.tips.calls == []
-
-
-async def test_given_a_ready_plan_then_the_notice_is_sent_before_the_tips_are_written() -> None:
-    rig = Rig()
-    rig.request()
-    rig.gmail.add_mail(("INBOX",), subject="a")
-
-    await rig.build.run_once()
-
-    assert rig.tips.seen_texts == [1]
