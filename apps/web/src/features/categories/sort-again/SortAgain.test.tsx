@@ -11,6 +11,7 @@ afterEach(() => {
 
 const BUTTON = "Sort everything again";
 const FIELD = "Confidence threshold (%)";
+const OPEN = "A plan is still open, or its next part has yet to come. Wait until it is finished or cancelled.";
 const REASON = "Use a whole number from 50 to 100.";
 const REQUEST_ID = "5b0c1c2e-1b1e-4c52-9d0e-0a6a1b1c00bb";
 
@@ -131,8 +132,31 @@ describe("Sort everything again: the checks before a request (criterion 2, AC-45
     await userEvent.click(screen.getByRole("button", { name: BUTTON }));
 
     const reason = await screen.findByRole("alert");
-    expect(reason).toHaveTextContent("A plan is already open or being prepared. Wait until it has been applied or cancelled.");
-    expect(screen.getByRole("button", { name: BUTTON })).toHaveAccessibleDescription(/already open/);
+    expect(reason).toHaveTextContent(OPEN);
+    expect(screen.getByRole("button", { name: BUTTON })).toHaveAccessibleDescription(/next part has yet to come/);
+  });
+
+  it("given the 409 between two parts, then the form stays editable and nothing else on the page changes", async () => {
+    let answer = 409;
+    const seen = wire({
+      plan: () => json({ ...NO_OPEN_PLAN, part: 1, seriesChecked: 250, pauseReason: "budget" }),
+      resort: () => json(answer === 201 ? { requestId: REQUEST_ID, threshold: 80 } : {}, answer),
+    });
+    await loaded();
+    const headings = (): (string | null)[] => screen.getAllByRole("heading").map((heading) => heading.textContent);
+    const before = headings();
+    await typeInto("70");
+    await userEvent.click(screen.getByRole("button", { name: BUTTON }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(OPEN);
+
+    expect(headings()).toEqual(before);
+    expect(field()).toHaveValue("70");
+    answer = 201;
+    await typeInto("80");
+    await userEvent.click(screen.getByRole("button", { name: BUTTON }));
+
+    expect(await screen.findByText(/Your request is in/)).toBeInTheDocument();
+    expect(seen.resorts).toEqual([{ threshold: 70 }, { threshold: 80 }]);
   });
 
   it.each([

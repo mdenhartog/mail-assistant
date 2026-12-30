@@ -327,7 +327,7 @@ export interface paths {
         };
         /**
          * Read Plan
-         * @description Return the open plan with its progress, groups, counts and apply time, and the plan that ended last.
+         * @description Return the open plan with its progress and groups, the plan that ended last and the series it is a part of.
          *
          *     Args:
          *         request: The request, whose app holds the database access.
@@ -494,7 +494,7 @@ export interface paths {
         put?: never;
         /**
          * Create Resort Request
-         * @description Ask the agent to sort the mail again with a threshold; one request while no plan or request is open.
+         * @description Ask the agent to sort the mail again with a threshold; refused while an earlier one is not finished.
          *
          *     Args:
          *         body: The threshold, a JSON integer from 50 to 100.
@@ -1335,6 +1335,9 @@ export interface components {
         /**
          * PlanView
          * @description What ``GET /api/plan`` returns; ``state`` is None while there is no open plan.
+         *
+         *     The last four fields are about the series of the latest sort-again request, also between two parts when no plan is
+         *     open. ``progress`` is about the open part alone.
          */
         PlanView: {
             /** Applyafter */
@@ -1350,7 +1353,15 @@ export interface components {
             /** Id */
             id: string | null;
             lastPlan: components["schemas"]["LastPlan"] | null;
+            /** Part */
+            part: number | null;
+            /** Pausereason */
+            pauseReason: ("budget" | "pace" | "waiting_for_part" | "cursor_lost" | "expired" | "ended") | null;
             progress: components["schemas"]["PlanProgress"];
+            /** Serieschecked */
+            seriesChecked: number;
+            /** Seriesestimate */
+            seriesEstimate: number | null;
             /** State */
             state: ("building" | "ready" | "scheduled" | "applying" | "applied" | "replaced" | "discarded" | "cancelled") | null;
             /** Threshold */
@@ -2845,7 +2856,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description A plan is open, or the latest request has not become a plan yet; nothing was stored */
+            /** @description The latest request is unfinished (no plan yet, a part open or still to come) */
             409: {
                 headers: {
                     [name: string]: unknown;

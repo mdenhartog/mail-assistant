@@ -48,6 +48,11 @@ describe("plan api: reading", () => {
     ["a last plan without a moved count", { lastPlan: { id: PLAN_ID, state: "applied", endedAt: null } }],
     ["a last plan with the old appliedAt field", { lastPlan: { id: PLAN_ID, state: "applied", appliedAt: null, movedCount: 3 } }],
     ["a last plan in a state that cannot be last", { lastPlan: { id: PLAN_ID, state: "ready", endedAt: null, movedCount: 0 } }],
+    ["a pause reason outside the fixed set", { pauseReason: "lunch" }],
+    ["no pause reason", { pauseReason: undefined }],
+    ["a part that is text", { part: "2" }],
+    ["no count over the series", { seriesChecked: undefined }],
+    ["an estimate that is text", { seriesEstimate: "4800" }],
     ["a last plan with a negative moved count", { lastPlan: { id: PLAN_ID, state: "cancelled", endedAt: null, movedCount: -1 } }],
   ])("given %s, then reading throws", async (_name, patch) => {
     wirePlan({ plan: () => json({ ...READY, ...patch }) });

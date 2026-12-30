@@ -42,6 +42,10 @@ export const READY = {
   lastPlan: null,
   threshold: 80,
   auto: { moved: 0, scheduled: 0, skipped: 0 },
+  part: null,
+  seriesChecked: 0,
+  seriesEstimate: null,
+  pauseReason: null,
 };
 
 export const NO_PLAN = {

@@ -210,6 +210,10 @@ export const PLAN = {
   lastPlan: null,
   threshold: 80,
   auto: { moved: 5, scheduled: 12, skipped: 1 },
+  part: null,
+  seriesChecked: 0,
+  seriesEstimate: null,
+  pauseReason: null,
 } as const;
 
 /** `GET /api/plan` while no plan is open. */
