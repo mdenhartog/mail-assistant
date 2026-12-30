@@ -20,8 +20,9 @@ const REVIEW = /review\.spec\.ts/;
 const LABEL_STRUCTURE = /label-structure\.spec\.ts/;
 const LABEL_STRUCTURE_R2 = /label-structure-r2\.spec\.ts/;
 const LABEL_PREFIX_REMOVAL = /label-prefix-removal\.spec\.ts/;
+const DAILY_BUDGET = /daily-budget-partial-plan\.spec\.ts/;
 // The specs that own a project of their own; the three viewport projects below leave them out.
-const OWN_PROJECT = [GXP, SMOKE, UI_STATES, JOURNEY, CATEGORIES, REVIEW, LABEL_STRUCTURE, LABEL_STRUCTURE_R2, LABEL_PREFIX_REMOVAL];
+const OWN_PROJECT = [GXP, SMOKE, UI_STATES, JOURNEY, CATEGORIES, REVIEW, LABEL_STRUCTURE, LABEL_STRUCTURE_R2, LABEL_PREFIX_REMOVAL, DAILY_BUDGET];
 
 // `ui-states` renders every login and settings state against a stubbed API (route.fulfill, no backend, no setup)
 // on a local preview of the built app. The web job runs it with `--project=ui-states`; the prod-like job sets
@@ -118,7 +119,11 @@ export default defineConfig({
           },
         ]),
     ...(stubbed
-      ? [{ name: "ui-states", testMatch: UI_STATES, use: { ...devices["Desktop Chrome"], baseURL: UI_STATES_URL } }]
+      ? [
+          { name: "ui-states", testMatch: UI_STATES, use: { ...devices["Desktop Chrome"], baseURL: UI_STATES_URL } },
+          // `daily-budget-partial-plan` (U-daily-budget-partial-plan-13): a plan in parts, on the same preview and stubs.
+          { name: "daily-budget-partial-plan", testMatch: DAILY_BUDGET, use: { ...devices["Desktop Chrome"], baseURL: UI_STATES_URL } },
+        ]
       : []),
   ],
   ...(stubbed

@@ -6,6 +6,7 @@ import type { Handler, Handlers } from "./stubs";
 import { categoriesStates } from "./categories";
 import { renameStates } from "./rename";
 import { reviewStates } from "./review";
+import { seriesStates } from "./series";
 
 /** One screen state of the web app, reached the way a person reaches it, against stubbed answers. */
 export interface UiState {
@@ -257,5 +258,5 @@ function otherStates(): UiState[] {
 
 /** Every state of AC-22: the login page, the settings page and the two error pages. */
 export function allStates(): UiState[] {
-  return [...loginStates(), ...settingsStates(), ...otherStates(), ...categoriesStates(), ...renameStates(), ...reviewStates()];
+  return [...loginStates(), ...settingsStates(), ...otherStates(), ...categoriesStates(), ...renameStates(), ...reviewStates(), ...seriesStates()];
 }
