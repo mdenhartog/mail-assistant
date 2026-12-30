@@ -61,7 +61,6 @@ class Instances:
                 mailbox=self.rig.mailbox,
                 judge=judge,
                 store=store,
-                notifier=self.rig.telegram,
                 tips=self.rig.tips,
                 budget=self.rig,
                 now=self.rig.clock,
@@ -97,7 +96,6 @@ async def test_given_two_instances_when_both_build_then_each_mail_is_judged_once
     assert two.judged() == Counter({f"s{number}": 1 for number in range(MAILS)})
     rows = await cat_owner.fetch("select kind, part_no, checked_count from categories.plan order by kind")
     assert [tuple(row) for row in rows] == [("auto", 1, 0), ("review", 1, MAILS)]
-    assert len(two.rig.telegram.texts) == 1
 
 
 async def test_given_an_instance_that_died_when_its_lease_ends_then_the_other_finishes_without_judging_a_mail_twice(

@@ -89,8 +89,8 @@ async def test_given_two_agent_processes_when_both_claim_the_same_plan_then_exac
     assert await cat_owner.fetchval("select state from categories.plan") == "applying"
     winner = "run-a" if results[0] else "run-b"
     loser = "run-b" if results[0] else "run-a"
-    assert await first.begin_batch(plan_id, winner)
-    assert not await first.begin_batch(plan_id, loser)
+    assert await first.hold_apply(plan_id, winner)
+    assert not await first.hold_apply(plan_id, loser)
 
 
 async def test_given_a_run_that_crashed_when_its_lease_ended_then_another_run_takes_the_plan_over(
@@ -104,8 +104,8 @@ async def test_given_a_run_that_crashed_when_its_lease_ended_then_another_run_ta
     await cat_owner.execute("update categories.plan set apply_lease_until = now() - interval '1 second'")
 
     assert await store.claim(plan_id, "run-b")
-    assert not await store.begin_batch(plan_id, "run-a")  # the old run is no longer ours
-    assert await store.begin_batch(plan_id, "run-b")
+    assert not await store.hold_apply(plan_id, "run-a")  # the old run is no longer ours
+    assert await store.hold_apply(plan_id, "run-b")
     assert not await store.finish_plan(plan_id, "run-a")
 
 
@@ -122,7 +122,7 @@ async def test_given_a_plan_when_it_is_cancelled_then_scheduled_and_applying_end
     applying = await scheduled_plan(cat_owner)
     assert await store.claim(applying, "run-a")
     assert await store.cancel(applying)
-    assert not await store.begin_batch(applying, "run-a")
+    assert not await store.hold_apply(applying, "run-a")
     assert await cat_owner.fetchval("select state from categories.plan where id = $1", applying) == "cancelled"
 
 

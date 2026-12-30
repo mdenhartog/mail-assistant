@@ -65,7 +65,6 @@ async def test_given_no_budget_at_all_when_the_build_runs_then_no_part_closes_an
         PlanState.BUILDING,
         PauseReason.BUDGET,
     )
-    assert rig.telegram.texts == []
 
 
 # Criterion 2
@@ -164,7 +163,6 @@ async def test_given_the_pace_stops_the_build_when_the_day_goes_on_then_the_same
 
     assert (first.status, rig.store.plan().state) == (BuildStatus.PAUSED, PlanState.BUILDING)
     assert (rig.store.plan().checked, rig.store.plan().pause_reason) == (2, PauseReason.PACE)
-    assert rig.telegram.texts == []
 
     rig.paced_calls = 100
     done = await rig.build.run_once()

@@ -20,7 +20,7 @@ from app.db.pg_resort import PgApplyStore, PgBuildStore
 from app.usecases.resort_apply import AuditMove
 from app.usecases.resort_build import ItemDraft, ResortRequest
 from tests.db.plan_support import set_apply_config
-from tests.db.resort_support import MAILBOX, OTHER_ID, agent_sessions, close, progress, seed_list
+from tests.db.resort_support import MAILBOX, OTHER_ID, agent_sessions, close, progress, seed_list, sent
 
 if TYPE_CHECKING:
     import asyncpg
@@ -243,7 +243,7 @@ async def test_given_a_high_apply_limit_when_the_system_approves_then_the_plan_s
     assert announced.kind is PlanKind.AUTO
     auto_id = announced.plan_id
     assert not await applies.claim(auto_id, "run-1")  # no notice yet: nobody could cancel
-    await approvals.mark_announced(auto_id)
+    assert await approvals.announce(auto_id, sent)
     assert not await applies.claim(auto_id, "run-1")  # announced, but not due
     await cat_owner.execute(
         "update categories.plan set apply_after = now() - interval '1 second' where id = $1", auto_id
@@ -275,7 +275,7 @@ async def test_given_a_system_approval_when_it_is_applied_then_approval_and_audi
     await close(store, plan_id, not_looked_at=0)
     auto_id = uuid.UUID(str(await cat_owner.fetchval("select id from categories.plan where kind = 'auto'")))
     applies = PgApplyStore(agent_sessions, MAILBOX)
-    await PgApprovalStore(agent_sessions, MAILBOX).mark_announced(auto_id)
+    assert await PgApprovalStore(agent_sessions, MAILBOX).announce(auto_id, sent)
     await cat_owner.execute(
         "update categories.plan set apply_after = now() - interval '1 second' where id = $1", auto_id
     )

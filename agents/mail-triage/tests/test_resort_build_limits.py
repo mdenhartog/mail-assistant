@@ -27,7 +27,6 @@ async def test_the_newest_5000_are_in_the_plan_and_the_rest_is_not_looked_at() -
     assert result.numbers.not_looked_at == 1
     assert ids[0] not in {i.message_id for i in rig.store.items_of(plan)}  # the oldest is the one left out
     assert ids[-1] in {i.message_id for i in rig.store.items_of(plan)}
-    assert "1 not looked at" in rig.telegram.texts[0]
     assert rig.store.not_looked_at[plan.plan_id] == 1
     assert rig.store.estimates[plan.plan_id] == SCOPE_MAILS
 
@@ -48,7 +47,6 @@ async def test_a_build_that_runs_out_of_budget_never_uses_the_reserve_and_keeps_
     again = await rig.build.run_once()
     assert again.status is BuildStatus.IDLE
     assert rig.judge.calls == 3
-    assert len(rig.telegram.texts) == 1
 
 
 async def test_a_list_change_builds_no_plan_even_when_the_debounce_time_has_passed() -> None:
@@ -98,7 +96,6 @@ async def test_a_list_saved_during_the_build_stops_it_before_another_mail_is_jud
     assert rig.judge.calls == 1
     assert rig.store.plan().state is PlanState.REPLACED
     assert rig.store.items_of(rig.store.plan()) == []
-    assert rig.telegram.texts == []
 
 
 async def test_a_plan_that_is_scheduled_or_applying_is_left_alone_when_the_list_changes() -> None:

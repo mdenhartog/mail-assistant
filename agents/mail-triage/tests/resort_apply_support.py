@@ -127,7 +127,7 @@ class FakeApplyStore:
             return True
         return False
 
-    async def begin_batch(self, plan_id: uuid.UUID, run_id: str) -> bool:
+    async def hold_apply(self, plan_id: uuid.UUID, run_id: str) -> bool:
         row = self.plans[plan_id]
         if row.due.state is not PlanState.APPLYING or row.lease_owner != run_id:
             return False
