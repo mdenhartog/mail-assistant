@@ -16,6 +16,8 @@ MAX_COUNT = 2_000_000_000  # an item count that fits the database's integer
 
 PlanState = Literal["building", "ready", "scheduled", "applying", "applied", "replaced", "discarded", "cancelled"]
 Decision = Literal["approved", "rejected"]
+# Why the series of parts does not go on now, or why it ended (ADR-0063): the fixed set of the database.
+PauseReason = Literal["budget", "pace", "waiting_for_part", "cursor_lost", "expired", "ended"]
 
 _CONFIG = ConfigDict(frozen=True, extra="forbid", alias_generator=to_camel, populate_by_name=True)
 
@@ -88,7 +90,11 @@ class AutoSummary(BaseModel):
 
 
 class PlanView(BaseModel):
-    """What ``GET /api/plan`` returns; ``state`` is None while there is no open plan."""
+    """What ``GET /api/plan`` returns; ``state`` is None while there is no open plan.
+
+    The last four fields are about the series of the latest sort-again request, also between two parts when no plan is
+    open. ``progress`` is about the open part alone.
+    """
 
     model_config = _CONFIG
 
@@ -103,6 +109,10 @@ class PlanView(BaseModel):
     last_plan: LastPlan | None
     threshold: Annotated[int, Field(ge=50, le=100)] | None  # the confidence threshold the plan copied; None if old
     auto: AutoSummary
+    part: Annotated[int, Field(ge=1)] | None  # the number of the latest part; None without a series
+    series_checked: Annotated[int, Field(ge=0)]  # mails checked over every part
+    series_estimate: Annotated[int, Field(ge=0)] | None  # "about M" for the whole series
+    pause_reason: PauseReason | None  # None while the build goes on or the series is done
 
 
 class PlanItem(BaseModel):

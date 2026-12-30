@@ -1269,7 +1269,7 @@
       },
       "PlanView": {
         "additionalProperties": false,
-        "description": "What ``GET /api/plan`` returns; ``state`` is None while there is no open plan.",
+        "description": "What ``GET /api/plan`` returns; ``state`` is None while there is no open plan.\n\nThe last four fields are about the series of the latest sort-again request, also between two parts when no plan is\nopen. ``progress`` is about the open part alone.",
         "properties": {
           "applyAfter": {
             "anyOf": [
@@ -1342,8 +1342,56 @@
               }
             ]
           },
+          "part": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part"
+          },
+          "pauseReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "budget",
+                  "pace",
+                  "waiting_for_part",
+                  "cursor_lost",
+                  "expired",
+                  "ended"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pausereason"
+          },
           "progress": {
             "$ref": "#/components/schemas/PlanProgress"
+          },
+          "seriesChecked": {
+            "minimum": 0.0,
+            "title": "Serieschecked",
+            "type": "integer"
+          },
+          "seriesEstimate": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seriesestimate"
           },
           "state": {
             "anyOf": [
@@ -1391,7 +1439,11 @@
           "applyDelayMinutes",
           "lastPlan",
           "threshold",
-          "auto"
+          "auto",
+          "part",
+          "seriesChecked",
+          "seriesEstimate",
+          "pauseReason"
         ],
         "title": "PlanView",
         "type": "object"
@@ -2838,7 +2890,7 @@
     },
     "/api/plan": {
       "get": {
-        "description": "Return the open plan with its progress, groups, counts and apply time, and the plan that ended last.\n\nArgs:\n    request: The request, whose app holds the database access.\n\nReturns:\n    The plan view; ``state`` is null while no plan is open.",
+        "description": "Return the open plan with its progress and groups, the plan that ended last and the series it is a part of.\n\nArgs:\n    request: The request, whose app holds the database access.\n\nReturns:\n    The plan view; ``state`` is null while no plan is open.",
         "operationId": "read_plan_api_plan_get",
         "responses": {
           "200": {
@@ -3192,7 +3244,7 @@
     },
     "/api/resort-requests": {
       "post": {
-        "description": "Ask the agent to sort the mail again with a threshold; one request while no plan or request is open.\n\nArgs:\n    body: The threshold, a JSON integer from 50 to 100.\n    request: The request, whose app holds the database access, the settings and the clock.\n\nReturns:\n    The id of the request and its threshold, or a 409 with nothing stored.\n\nRaises:\n    RateLimited: The hourly limit is used up.",
+        "description": "Ask the agent to sort the mail again with a threshold; refused while an earlier one is not finished.\n\nArgs:\n    body: The threshold, a JSON integer from 50 to 100.\n    request: The request, whose app holds the database access, the settings and the clock.\n\nReturns:\n    The id of the request and its threshold, or a 409 with nothing stored.\n\nRaises:\n    RateLimited: The hourly limit is used up.",
         "operationId": "create_resort_request_api_resort_requests_post",
         "requestBody": {
           "content": {
@@ -3222,7 +3274,7 @@
             "description": "Missing or wrong token, wrong Origin or cross-site request"
           },
           "409": {
-            "description": "A plan is open, or the latest request has not become a plan yet; nothing was stored"
+            "description": "The latest request is unfinished (no plan yet, a part open or still to come)"
           },
           "415": {
             "description": "The body is not JSON"

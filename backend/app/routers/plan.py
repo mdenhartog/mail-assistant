@@ -147,6 +147,10 @@ def _view(snapshot: PlanSnapshot) -> PlanView:
         last_plan=last_plan_view(last),
         threshold=None if plan is None else plan.threshold,
         auto=AutoSummary(moved=snapshot.auto.moved, scheduled=snapshot.auto.scheduled, skipped=snapshot.auto.skipped),
+        part=snapshot.series.part,
+        series_checked=snapshot.series.checked,
+        series_estimate=snapshot.series.estimate,
+        pause_reason=snapshot.series.pause_reason,  # pyright: ignore[reportArgumentType]  # the table checks the set
     )
 
 
@@ -175,7 +179,7 @@ def _scope_json(scope: GroupScope | IdsScope | AllScope) -> dict[str, Any]:
     },
 )
 async def read_plan(request: Request) -> PlanView:
-    """Return the open plan with its progress, groups, counts and apply time, and the plan that ended last.
+    """Return the open plan with its progress and groups, the plan that ended last and the series it is a part of.
 
     Args:
         request: The request, whose app holds the database access.
