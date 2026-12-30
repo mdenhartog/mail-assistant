@@ -318,6 +318,10 @@ async def test_given_no_plan_when_get_then_the_state_is_null_and_there_is_nothin
         "lastPlan": None,
         "threshold": None,
         "auto": {"moved": 0, "scheduled": 0, "skipped": 0},
+        "part": None,
+        "seriesChecked": 0,
+        "seriesEstimate": None,
+        "pauseReason": None,
     }
 
 
