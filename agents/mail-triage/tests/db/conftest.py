@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,23 +39,41 @@ def pg_server() -> Iterator[PostgresContainer]:
     container.stop()
 
 
-@pytest.fixture
-def database_url(pg_server: PostgresContainer) -> str:
-    """A fresh, empty database inside the shared container, as an asyncpg URL."""
+async def _on_server(server: PostgresContainer, statement: str) -> None:
+    connection = await asyncpg.connect(
+        host=server.get_container_host_ip(),
+        port=int(server.get_exposed_port(5432)),
+        user=server.username,
+        password=server.password,
+        database=server.dbname,
+    )
+    try:
+        await connection.execute(statement)
+    finally:
+        await connection.close()
+
+
+@contextmanager
+def temporary_database(server: PostgresContainer, template: str | None = None) -> Iterator[str]:
+    """A database that is dropped afterwards; gives its asyncpg URL.
+
+    Without the drop a full run leaves so many databases behind that Docker needs more than its 60 seconds to remove
+    the container, and the run fails after every test has passed.
+    """
     name = f"t_{uuid.uuid4().hex[:10]}"
-    host, port = pg_server.get_container_host_ip(), int(pg_server.get_exposed_port(5432))
+    asyncio.run(_on_server(server, f'CREATE DATABASE "{name}"' + (f' TEMPLATE "{template}"' if template else "")))
+    host, port = server.get_container_host_ip(), int(server.get_exposed_port(5432))
+    try:
+        yield f"postgresql+asyncpg://{server.username}:{server.password}@{host}:{port}/{name}"
+    finally:
+        asyncio.run(_on_server(server, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
 
-    async def create() -> None:
-        connection = await asyncpg.connect(
-            host=host, port=port, user=pg_server.username, password=pg_server.password, database=pg_server.dbname
-        )
-        try:
-            await connection.execute(f'CREATE DATABASE "{name}"')
-        finally:
-            await connection.close()
 
-    asyncio.run(create())
-    return f"postgresql+asyncpg://{pg_server.username}:{pg_server.password}@{host}:{port}/{name}"
+@pytest.fixture
+def database_url(pg_server: PostgresContainer) -> Iterator[str]:
+    """A fresh, empty database inside the shared container, as an asyncpg URL."""
+    with temporary_database(pg_server) as url:
+        yield url
 
 
 @pytest.fixture
@@ -96,25 +115,11 @@ async def connect_as(url: str, role: str | None) -> asyncpg.Connection:
     return connection
 
 
-async def _create_database(server: PostgresContainer, name: str, template: str | None = None) -> None:
-    connection = await asyncpg.connect(
-        host=server.get_container_host_ip(),
-        port=int(server.get_exposed_port(5432)),
-        user=server.username,
-        password=server.password,
-        database=server.dbname,
-    )
-    try:
-        await connection.execute(f'CREATE DATABASE "{name}"' + (f' TEMPLATE "{template}"' if template else ""))
-    finally:
-        await connection.close()
-
-
 @pytest.fixture(scope="session")
 def categories_template(pg_server: PostgresContainer) -> str:
     """One database migrated to head, used as the template of every categories test (a copy costs milliseconds)."""
     name = f"tpl_{uuid.uuid4().hex[:10]}"
-    asyncio.run(_create_database(pg_server, name))
+    asyncio.run(_on_server(pg_server, f'CREATE DATABASE "{name}"'))
     host, port = pg_server.get_container_host_ip(), int(pg_server.get_exposed_port(5432))
     url = f"postgresql+asyncpg://{pg_server.username}:{pg_server.password}@{host}:{port}/{name}"
     command.upgrade(alembic_config(url), "head")
@@ -122,12 +127,10 @@ def categories_template(pg_server: PostgresContainer) -> str:
 
 
 @pytest.fixture
-def cat_url(pg_server: PostgresContainer, categories_template: str) -> str:
+def cat_url(pg_server: PostgresContainer, categories_template: str) -> Iterator[str]:
     """A fresh copy of the migrated template database, as an asyncpg URL."""
-    name = f"t_{uuid.uuid4().hex[:10]}"
-    asyncio.run(_create_database(pg_server, name, categories_template))
-    host, port = pg_server.get_container_host_ip(), int(pg_server.get_exposed_port(5432))
-    return f"postgresql+asyncpg://{pg_server.username}:{pg_server.password}@{host}:{port}/{name}"
+    with temporary_database(pg_server, categories_template) as url:
+        yield url
 
 
 @pytest.fixture
