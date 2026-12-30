@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -26,7 +27,7 @@ from app.usecases.telegram_actions import TelegramActions
 from tests.db.budget_support import clock_sql
 from tests.db.resort_support import MAILBOX, RUN, close, progress
 from tests.db.test_series_store import CAP, Series, Sessions, instances, series
-from tests.list_notice_support import CHAT, Nonces, RecordingChat
+from tests.list_notice_support import CHAT, RecordingChat
 
 if TYPE_CHECKING:
     from app.core.alert_text import AlertMessage
@@ -61,7 +62,7 @@ def _series_notice(sessions: Sessions, chat: RecordingChat) -> SeriesNotice:
 
 
 def _approval_notice(sessions: Sessions, chat: RecordingChat) -> ApprovalNotice:
-    actions = TelegramActions(PgActionStore(sessions, MAILBOX), Nonces())
+    actions = TelegramActions(PgActionStore(sessions, MAILBOX), lambda: secrets.token_urlsafe(24))
     return ApprovalNotice(actions, PgApprovalStore(sessions, MAILBOX), chat, chat_id=CHAT)
 
 
@@ -77,7 +78,7 @@ async def _review_part(series: Series, part_no: int = 1) -> PlanRecord:
     return plan
 
 
-# Case (a) and (b)
+# The first two cases: one message for a part of the user, none for a second part on the same day
 
 
 async def test_given_a_review_part_when_the_notice_runs_twice_then_one_message_has_the_part_and_its_counts(

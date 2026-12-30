@@ -47,7 +47,12 @@ async def test_given_one_call_left_when_a_mail_needs_two_then_the_checked_mails_
 
     plan = rig.store.plan()
     assert result.status is BuildStatus.READY
-    assert (plan.state, plan.part_no, plan.checked, plan.more_mail) == (PlanState.READY, 1, 3, True)
+    assert (plan.state, plan.part_no, plan.checked, plan.more_mail) == (
+        PlanState.REPLACED,  # nothing to review: only the mails that move on their own are open
+        1,
+        3,
+        True,
+    )
     assert plan.pause_reason is PauseReason.BUDGET
     assert rig.ledger.available() == 1
     assert result.numbers is not None

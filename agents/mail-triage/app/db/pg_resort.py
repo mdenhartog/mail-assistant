@@ -436,7 +436,8 @@ class PgBuildStore:
 
         The ``auto`` plan is approved by ``approve_system_plan`` (which re-checks every item against the threshold of
         the plan and counts toward the rolling 24 hours), or replaced when it holds no item: an empty plan is no
-        approval and must not block the next request.
+        approval and must not block the next request. For the same reason a part with nothing to review is replaced
+        when more mail waits: nobody could finish it, and the series would stand still.
         """
         stopped = stopped_by is not None
         ready = (
@@ -459,7 +460,17 @@ class PgBuildStore:
             auto_id = await self._auto_plan_id(session, plan_id)
             if auto_id is not None:
                 await self._settle_auto_plan(session, auto_id)
+            if stopped and await self._item_count(session, plan_id) == 0:
+                await session.execute(select(func.categories.replace_plan(self._mailbox, plan_id)))
             return True
+
+    async def _item_count(self, session: AsyncSession, plan_id: uuid.UUID) -> int:
+        count = (
+            select(func.count())
+            .select_from(PlanItem)
+            .where(PlanItem.mailbox_id == self._mailbox, PlanItem.plan_id == plan_id)
+        )
+        return (await session.execute(count)).scalar_one()
 
     async def _settle_auto_plan(self, session: AsyncSession, auto_id: uuid.UUID) -> None:
         await session.execute(
@@ -467,12 +478,7 @@ class PgBuildStore:
             .where(*self._mine(auto_id), Plan.state == PlanState.BUILDING.value)
             .values(state=PlanState.READY.value, last_activity_at=func.now())
         )
-        count = (
-            select(func.count())
-            .select_from(PlanItem)
-            .where(PlanItem.mailbox_id == self._mailbox, PlanItem.plan_id == auto_id)
-        )
-        if (await session.execute(count)).scalar_one() == 0:
+        if await self._item_count(session, auto_id) == 0:
             await session.execute(select(func.categories.replace_plan(self._mailbox, auto_id)))
         else:
             await session.execute(select(func.categories.approve_system_plan(auto_id)))
@@ -677,7 +683,7 @@ class PgApplyStore:
         async with self._sessions.begin() as session:
             return (await session.execute(statement)).first() is not None
 
-    async def begin_batch(self, plan_id: uuid.UUID, run_id: str) -> bool:
+    async def hold_apply(self, plan_id: uuid.UUID, run_id: str) -> bool:
         """True while the plan is ``applying`` and this run holds it; renews the lease."""
         statement = (
             update(Plan)

@@ -214,6 +214,7 @@ class Runner:
         list_notice: ListNoticePort,
         approval_notice: ApprovalNoticePort,
         resort_build: ResortStepPort,
+        series_notice: ResortStepPort,
         resort_apply: ResortStepPort,
         move_back: ResortStepPort,
         refile_report: RefileReportPort,
@@ -241,6 +242,7 @@ class Runner:
         self._list_notice = list_notice
         self._approval_notice = approval_notice
         self._resort_build = resort_build
+        self._series_notice = series_notice
         self._resort_apply = resort_apply
         self._move_back = move_back
         self._refile_report = refile_report
@@ -278,6 +280,7 @@ class Runner:
         await self._guard("pipeline", self._pipeline.run_once())
         await self._guard("catchup", self._catchup.run_once())  # after new mail, so new mail always comes first
         await self._guard("resort_build", self._resort_build.run_once())  # after the mail: new mail comes first
+        await self._guard("series_notice", self._series_notice.run_once())  # what the build just closed or ended
         await self._resort_steps()
         await self._guard("deliver", self._delivery.deliver_open_alerts())
         await self._guard("overview", self._overview.send_overview())
