@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from app.adapters.gmail_read import FetchedMail
+from app.core.budget_pace import CallsLeft
 from app.core.judgement import (
     OTHER_ID,
     Judgement,
@@ -361,9 +362,13 @@ class Rig:
         """The user presses "Sort everything again"; the next run starts the plan."""
         return self.store.add_request(threshold)
 
-    def remaining(self) -> int:
-        """The budget view the use case reads: what the day still allows, the reserve included."""
-        return self.ledger.available() + RESERVE
+    async def remaining(self) -> CallsLeft:
+        """The budget view the use case reads: what the plan may still spend today."""
+        return CallsLeft(self.ledger.available(), by_pace=False)
+
+    async def try_spend(self) -> bool:
+        """The scripted judge spends by itself."""
+        raise AssertionError("the build never spends; its judge does")
 
 
 __all__ = ["ARCHIVE_NAME", "CATEGORIES", "FINANCE", "OTHER_ID", "PINNED", "RESERVE", "START", "TRAVEL", "Rig"]

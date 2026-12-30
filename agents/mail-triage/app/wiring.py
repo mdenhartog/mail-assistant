@@ -25,13 +25,13 @@ from app.adapters.gmail_label_delete import GmailLabelDelete
 from app.adapters.gmail_read import GmailReader
 from app.adapters.gmail_resort import GmailResort
 from app.adapters.gmail_send import GmailSender
-from app.adapters.judge_anthropic import AnthropicJudge, DailyBudget
+from app.adapters.judge_anthropic import AnthropicJudge
 from app.adapters.telegram_inbox import TelegramInbox
 from app.adapters.telegram_outbox import TelegramOutbox
 from app.adapters.tip_anthropic import AnthropicTips
 from app.adapters.token_store import TokenCipher, TokenDecryptError, TokenStore
 from app.adapters.urgency_anthropic import AnthropicUrgency
-from app.core.budget_pace import BUDGET_RESERVE
+from app.core.budget_pace import BUDGET_RESERVE, Purpose
 from app.core.managed import ManagedSet
 from app.db import repos
 from app.db.engine import make_engine
@@ -45,6 +45,7 @@ from app.db.migrate import (
     purge_database,
 )
 from app.db.pg_approval import PgApprovalStore, PgMoveBackRequests
+from app.db.pg_budget import PgBudget
 from app.db.pg_conversation import ConversationStore
 from app.db.pg_label_cleanup import PgLabelCleanupStore
 from app.db.pg_label_rename import PgRenameStore
@@ -94,6 +95,7 @@ if TYPE_CHECKING:
 
     from app.adapters.gmail_read import FetchedMail
     from app.adapters.gmail_send import ConfirmedDraft
+    from app.core.budget_pace import CallBudget
     from app.core.managed import ManagedLabel
     from app.db.purge import Clock
     from app.settings import MigrateSettings, Settings
@@ -183,7 +185,6 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
     now: Callable[[], datetime],
     new_id: Callable[[], str] = lambda: str(uuid.uuid4()),
     new_token: Callable[[], str] = lambda: secrets.token_urlsafe(16),  # 22 characters: the notice's own Undo token
-    today: Callable[[], str] | None = None,
     managed_sinks: Sequence[ManagedSink] = (),
 ) -> Runner:
     """Wire the store, the adapters and the use cases into a runner.
@@ -202,14 +203,19 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
         settings.telegram_allowed_chat_id,
         cursor,
     )
-    budget = DailyBudget(settings.daily_model_budget, today)  # one budget: the catch-up only gets what new mail leaves
-    judge = AnthropicJudge(client, settings.anthropic_api_key, settings.model_small, settings.model_large, budget)
+    # One stored budget (ADR-0062). New mail may use all of it; everything else leaves the reserve.
+    budget = PgBudget(sessions, settings.mailbox_id, settings.daily_model_budget)
+    plan_budget = budget.share(Purpose.PLAN, floor=BUDGET_RESERVE)
+    catchup_budget = budget.share(Purpose.CATCH_UP, floor=BUDGET_RESERVE)
+
+    def judge(share: CallBudget) -> AnthropicJudge:
+        return AnthropicJudge(client, settings.anthropic_api_key, settings.model_small, settings.model_large, share)
+
     urgency = AnthropicUrgency(
         client=client,
         api_key=settings.anthropic_api_key,
         model=settings.model_small,
-        budget=budget,
-        reserve=BUDGET_RESERVE,
+        budget=budget.share(Purpose.NEW_MAIL, floor=BUDGET_RESERVE),
     )
     settings_store = PgSettingsStore(sessions)
     policy = PgPolicySource(settings_store, PolicyNotice(outbox))  # one per process: it holds the last good values
@@ -263,7 +269,7 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
     return Runner(
         pipeline=TriagePipeline(
             mailbox,  # type: ignore[arg-type]
-            judge,
+            judge(budget.share(Purpose.NEW_MAIL, floor=0)),
             store,
             FailureNotice(outbox),
             now,
@@ -274,10 +280,10 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
         ),
         catchup=CatchUp(
             mailbox,  # type: ignore[arg-type]
-            judge,
+            judge(catchup_budget),
             store,
             FailureNotice(outbox),
-            budget,
+            catchup_budget,
             now,
             policy,
             settings.pinned_senders,
@@ -305,7 +311,7 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
         approval_notice=approval_notice,
         resort_build=ResortBuild(
             mailbox=build_mailbox,
-            judge=judge,
+            judge=judge(plan_budget),
             store=PgBuildStore(sessions, settings.mailbox_id),
             notifier=notifier,
             tips=PlanTips(
@@ -313,12 +319,11 @@ def build_runner(  # noqa: PLR0913 - the outside world is injected, nothing is r
                     client=client,
                     api_key=settings.anthropic_api_key,
                     model=settings.model_small,
-                    budget=budget,
-                    reserve=BUDGET_RESERVE,
+                    budget=plan_budget,
                 ),
                 store=PgTipStore(sessions, settings.mailbox_id),
             ),
-            budget=budget,
+            budget=plan_budget,
             now=now,
             pinned=settings.pinned_senders,
             cap=settings.plan_cap,

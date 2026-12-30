@@ -15,6 +15,7 @@ from alembic.migration import MigrationContext
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.db.models import Base
+from tests.db.budget_support import clock_sql
 from tests.db.conftest import AGENT_ROLE, alembic_config, connect_as
 
 if TYPE_CHECKING:
@@ -28,10 +29,7 @@ DENIED = asyncpg.InsufficientPrivilegeError  # SQLSTATE 42501
 
 async def set_clock(owner: asyncpg.Connection, moment: datetime) -> None:
     """Move the database clock of the budget; only a superuser of a test database can."""
-    await owner.execute(
-        "create or replace function categories.utc_now() returns timestamptz language sql stable "
-        f"set search_path = pg_catalog, pg_temp as $$ select timestamptz '{moment.isoformat()}' $$"
-    )
+    await owner.execute(clock_sql(moment))
 
 
 async def spend(connection: asyncpg.Connection, calls: int = 1, purpose: str = "plan", **bounds: Any) -> bool:

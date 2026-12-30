@@ -10,13 +10,13 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from app.adapters.judge_anthropic import DailyBudget, ModelUnavailable, TrimmedMail
+from app.adapters.judge_anthropic import ModelUnavailable, TrimmedMail
 from app.adapters.urgency_anthropic import AnthropicUrgency, parse_urgency
 from app.core.sender_rules import UrgencyNotJudged, UrgencyVerdict
+from tests.fakes.memory_budget import MemoryBudget
 
 KEY = "sk-ant-test-0123456789"
 SMALL = "small-model-id"
-TODAY = "2026-11-22"
 RESERVE = 50
 MAIL = TrimmedMail(subject="Invoice", sender="billing@example.com", text="Please pay by Friday.", truncated=False)
 NEEDS_ATTENTION = UrgencyVerdict(needs_attention=True, reason="urgency answer not valid; treated as needing attention")
@@ -42,7 +42,7 @@ class Scripted:
         return dict(json.loads(self.requests[index].content))
 
 
-def make(model: Scripted, *, budget: DailyBudget | None = None, reserve: int = RESERVE) -> AnthropicUrgency:
+def make(model: Scripted, *, budget: MemoryBudget | None = None) -> AnthropicUrgency:
     async def no_sleep(seconds: float) -> None:
         del seconds
 
@@ -50,8 +50,7 @@ def make(model: Scripted, *, budget: DailyBudget | None = None, reserve: int = R
         client=httpx.AsyncClient(transport=httpx.MockTransport(model)),
         api_key=SecretStr(KEY),
         model=SMALL,
-        budget=budget or DailyBudget(limit=200, today=lambda: TODAY),
-        reserve=reserve,
+        budget=budget or MemoryBudget(200, floor=RESERVE),
         sleep=no_sleep,
     )
 
@@ -165,29 +164,29 @@ async def test_given_debug_logging_when_asked_then_neither_mail_text_nor_key_is_
 
 
 async def test_given_calls_above_the_reserve_when_asked_then_the_call_is_made_and_counted() -> None:
-    budget = DailyBudget(limit=RESERVE + 1, today=lambda: TODAY)
+    budget = MemoryBudget(RESERVE + 1, floor=RESERVE)
     model = Scripted(reply({"needs_attention": False, "reason": "r"}))
 
     result = await make(model, budget=budget).needs_attention(MAIL)
 
     assert isinstance(result, UrgencyVerdict)
     assert len(model.requests) == 1
-    assert budget.remaining() == RESERVE  # one call was spent
+    assert budget.left == RESERVE  # one call was spent
 
 
 async def test_given_only_the_reserve_is_left_when_asked_then_no_call_is_made_and_nothing_is_spent() -> None:
-    budget = DailyBudget(limit=RESERVE, today=lambda: TODAY)
+    budget = MemoryBudget(RESERVE, floor=RESERVE)
     model = Scripted(reply({"needs_attention": True, "reason": "r"}))
 
     result = await make(model, budget=budget).needs_attention(MAIL)
 
     assert result == UrgencyNotJudged("budget")
     assert model.requests == []
-    assert budget.remaining() == RESERVE
+    assert budget.left == RESERVE
 
 
 async def test_given_the_budget_is_used_up_when_asked_then_no_call_is_made() -> None:
-    budget = DailyBudget(limit=0, today=lambda: TODAY)
+    budget = MemoryBudget(0, floor=RESERVE)
     model = Scripted(reply({"needs_attention": True, "reason": "r"}))
 
     assert await make(model, budget=budget).needs_attention(MAIL) == UrgencyNotJudged("budget")
