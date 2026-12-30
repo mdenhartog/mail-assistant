@@ -83,9 +83,8 @@ class Series:
 
     async def finish(self) -> None:
         """Every plan there is has been handled."""
-        await self.owner.execute(
-            "update categories.plan set state = 'replaced' where state in ('building', 'ready', 'scheduled')"
-        )
+        await self.owner.execute("update categories.plan set state = 'cancelled' where state = 'scheduled'")
+        await self.owner.execute("update categories.plan set state = 'replaced' where state in ('building', 'ready')")
 
     async def plans(self) -> list[tuple[str, int, str, str | None]]:
         rows = await self.owner.fetch(
