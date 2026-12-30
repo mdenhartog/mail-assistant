@@ -36,8 +36,8 @@ describe("Review moves: why a plan in parts waits (AC 11)", () => {
     ["budget", BUDGET],
     ["pace", PACE],
     ["waiting_for_part", WAITING],
-    ["cursor_lost", "Paused: the place where the last part ended is gone. Cancel to start again."],
-    ["expired", "This series ended because a part stayed open for 14 days."],
+    ["cursor_lost", "The place where this part ended is gone, so no further part comes. You can sort again after this one."],
+    ["expired", "This series ended because it was open for 14 days."],
     ["ended", "This series ended."],
   ])("given %s between two parts, then a polite status has the plain sentence and the counts", async (reason, sentence) => {
     const container = await show({ ...NO_PLAN, ...PART_1, pauseReason: reason });
@@ -146,6 +146,12 @@ describe("Review moves: the part and the totals over the series (AC 12, AC 5)", 
 
     await status(BUDGET);
     expect(screen.queryByText(/was replaced|No review is open/)).not.toBeInTheDocument();
+  });
+
+  it("given the last part of a series left older mail out, then the note counts the mails of all parts", async () => {
+    await show({ ...READY, ...PART_2, progress: { ...READY.progress, checked: 90, notLookedAt: 7 } });
+
+    expect(await screen.findByText(/^This series covers the newest 340 mails\. 7 older mails were not looked at/)).toBeInTheDocument();
   });
 
   it("given a series the user cancelled, then the end and the cancelled review both show", async () => {

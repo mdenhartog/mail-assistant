@@ -5,7 +5,7 @@ import type { PlanState, PlanView } from "@/api/plan/plan.types";
 import { Banner } from "@/components/Banner";
 import { Card } from "@/components/Card";
 import { Progress } from "@/components/Progress";
-import { clockText, onDayAtText, pauseText, seriesText } from "@/features/review/copy";
+import { clockText, keepsAll, onDayAtText, pauseText, seriesText } from "@/features/review/copy";
 import { paths } from "@/router/paths";
 
 function EditCategories(): ReactElement {
@@ -98,6 +98,12 @@ export function Building({ plan }: { plan: PlanView }): ReactElement {
 
 type Notice = { kind: "info"; title: string; body: string; link?: true };
 
+const FINISHING: Notice = {
+  kind: "info",
+  title: "This review is being finished.",
+  body: "Nothing moves. This page updates by itself.",
+};
+
 function noticeFor(
   state: PlanState,
   plan: PlanView,
@@ -111,7 +117,7 @@ function noticeFor(
         title:
           at === null
             ? "Your mails are about to move."
-            : `Your mails move at ${at}.`,
+            : `Your mails move after ${at}.`,
         body: "Only labels change. To stop this, use Cancel in the Telegram message.",
       };
     }
@@ -155,7 +161,8 @@ export function Notice({
   /** When the plan ended (ISO time), for a plan that is no longer open; shown as "on 15 Nov at 14:20". */
   endedAt?: string | null;
 }): ReactElement {
-  const notice = noticeFor(state, plan, endedAt);
+  const underWay = state === "scheduled" || state === "applying";
+  const notice = underWay && keepsAll(plan) ? FINISHING : noticeFor(state, plan, endedAt);
   return (
     <div className="mt-6">
       <Banner kind={notice.kind} title={notice.title}>

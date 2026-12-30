@@ -151,11 +151,17 @@ export function AppliedPanel({ planId, endedAt, movedCount }: AppliedPanelProps)
   const rows = items.data?.pages.flatMap((page) => page.items) ?? [];
   return (
     <section className="mt-6">
-      <Banner kind="success" title={movedTitle(endedAt, movedCount)}>
-        Only labels changed; nothing was deleted.
-      </Banner>
+      {movedCount === 0 ? (
+        <Banner kind="info" title={`This review was finished${onDayAtText(endedAt)}.`}>
+          No mail was moved.
+        </Banner>
+      ) : (
+        <Banner kind="success" title={movedTitle(endedAt, movedCount)}>
+          Only labels changed; nothing was deleted.
+        </Banner>
+      )}
       <NotMoved rows={rows} />
-      <MoveBackControl planId={planId} />
+      {movedCount === 0 ? null : <MoveBackControl planId={planId} />}
     </section>
   );
 }

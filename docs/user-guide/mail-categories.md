@@ -105,8 +105,9 @@ Above the mails of a group, **Search by sender** shows only the mails whose send
 ### When the mails move
 
 - A small approval moves right away: "Your mails are being moved. Only labels change. This page updates by itself."
-- When you approve more than 50 mails within 24 hours (the default; the deployment sets the number and the waiting time), the assistant waits 15 minutes first. The page says "Your mails move at 14:20. Only labels change. To stop this, use Cancel in the Telegram message." Telegram sends "12 mails move in 15 minutes (at 14:20 UTC). Only labels change." with **Cancel the move** and **Stop it and lock web sign-in**. You can only cancel from Telegram, not on the page. After the waiting time, a late Cancel is refused and the bot says so.
+- When you approve more than 50 mails within 24 hours (the default; the deployment sets the number and the waiting time), the assistant waits 15 minutes first. The page says "Your mails move after 14:20. Only labels change. To stop this, use Cancel in the Telegram message." The waiting time counts from the Telegram message: when that message comes later, the move starts later too. Telegram sends "12 mails move in 15 minutes (at 14:20 UTC). Only labels change." with **Cancel the move** and **Stop it and lock web sign-in**. You can only cancel from Telegram, not on the page. After the waiting time, a late Cancel is refused and the bot says so.
 - Before it moves a mail, the assistant checks that the mail is still where the review saw it. A mail you moved yourself meanwhile is skipped.
+- When you keep every mail in place, the button says **Finish this review**. Nothing moves, you get no message about a move, and a next review can come.
 
 ### After the move
 

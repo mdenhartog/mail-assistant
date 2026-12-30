@@ -87,8 +87,8 @@ const PAUSE_TEXT: Record<PauseReason, (part: number) => string> = {
   budget: () => "Paused: the daily budget is used. It continues tomorrow.",
   pace: () => "Paused: the agent spreads the work over the day. It continues in a few hours.",
   waiting_for_part: (part) => `The next part waits until you have finished part ${String(part)}.`,
-  cursor_lost: () => "Paused: the place where the last part ended is gone. Cancel to start again.",
-  expired: () => "This series ended because a part stayed open for 14 days.",
+  cursor_lost: () => "The place where this part ended is gone, so no further part comes. You can sort again after this one.",
+  expired: () => "This series ended because it was open for 14 days.",
   ended: () => "This series ended.",
 };
 
@@ -105,9 +105,17 @@ export function pauseText({ part, pauseReason, state }: PlanView): string | null
   return PAUSE_TEXT[stopped && OPEN_PART.has(state) ? "waiting_for_part" : pauseReason](part);
 }
 
+/** The reasons after which another part still comes. */
+const GOES_ON: ReadonlySet<PauseReason | null> = new Set<PauseReason>(["budget", "pace", "waiting_for_part"]);
+
 /** Whether more parts are still to come: the series waits, but it has not ended. */
 export function seriesGoesOn({ part, pauseReason }: PlanView): boolean {
-  return part !== null && pauseReason !== null && pauseReason !== "ended" && pauseReason !== "expired";
+  return part !== null && GOES_ON.has(pauseReason);
+}
+
+/** Whether the user decided on every mail and keeps them all: finishing such a review moves nothing. */
+export function keepsAll({ counts }: PlanView): boolean {
+  return counts.items > 0 && counts.rejected === counts.items;
 }
 
 /** "Part 2, 340 mails checked over all parts."; null without a series or while nothing was checked. */
