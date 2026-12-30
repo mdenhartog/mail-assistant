@@ -240,7 +240,7 @@ The mail that waits is on the page **Review moves**:
 
 ### When the button is refused
 
-- **A plan is open.** While a plan is being prepared, waiting or running, the button is disabled and the page says "A plan is open. Wait until it has been applied or cancelled." with a link to Review moves. When the assistant refuses the request you read "A plan is already open or being prepared. Wait until it has been applied or cancelled."
+- **A plan is open.** While a plan is being prepared, waiting or running, the button is disabled and the page says "A plan is open. Wait until it has been applied or cancelled." with a link to Review moves. When the assistant refuses the request you read "A plan is still open, or its next part has yet to come. Wait until it is finished or cancelled."
 - **Too many requests.** One session may ask as often per hour as it may save the list (10 by default): "Too many requests. Wait a minute and try again."
 - **Not sent.** "Could not send your request. Check your connection and try again." Nothing was stored.
 - **Sent twice.** A second request while the first is not yet a plan is refused, so nothing is stored twice.

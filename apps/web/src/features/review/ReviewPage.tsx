@@ -6,7 +6,8 @@ import type { PlanView } from "@/api/plan/plan.types";
 import { ApiError } from "@/api/client";
 import { Banner } from "@/components/Banner";
 import { AppliedPanel } from "@/features/review/AppliedPanel";
-import { Building, NoPlan, Notice } from "@/features/review/PlanStates";
+import { seriesGoesOn } from "@/features/review/copy";
+import { Building, NoPlan, Notice, SeriesStatus } from "@/features/review/PlanStates";
 import { ReadyReview } from "@/features/review/ReadyReview";
 import { usePageTitle } from "@/pages/usePageTitle";
 
@@ -56,22 +57,36 @@ function appliedPlan(plan: PlanView): AppliedPlan | null {
   return plan.state === null && last?.state === "applied" ? { id: last.id, ...known } : null;
 }
 
-function Content({ plan }: { plan: PlanView }): ReactElement {
-  const categories = useCategories();
+/** No plan is open: what became of the last one, or nothing while the next part is still to come. */
+function ClosedPlan({ plan }: { plan: PlanView }): ReactElement | null {
+  if (seriesGoesOn(plan)) {
+    return null; // between two parts: the status of the series says it all
+  }
+  const last = plan.lastPlan;
+  return last === null ? <NoPlan /> : <Notice endedAt={last.endedAt} plan={plan} state={last.state} />;
+}
+
+/** The plan by its state; the status of its series stands above it. */
+function PlanContent({ plan }: { plan: PlanView }): ReactElement | null {
   const applied = appliedPlan(plan);
   if (applied) {
     return <AppliedPanel endedAt={applied.endedAt} movedCount={applied.movedCount} planId={applied.id} />;
   }
-  if (plan.state === null) {
-    const last = plan.lastPlan;
-    return last === null ? <NoPlan /> : <Notice endedAt={last.endedAt} plan={plan} state={last.state} />;
+  switch (plan.state) {
+    case null:
+      return <ClosedPlan plan={plan} />;
+    case "building":
+      return seriesGoesOn(plan) ? null : <Building plan={plan} />;
+    case "ready":
+      return <Ready plan={plan} />;
+    default:
+      return <Notice plan={plan} state={plan.state} />;
   }
-  if (plan.state === "building") {
-    return <Building plan={plan} />;
-  }
-  if (plan.state !== "ready") {
-    return <Notice plan={plan} state={plan.state} />;
-  }
+}
+
+/** A plan to decide on; it needs the names of the categories. */
+function Ready({ plan }: { plan: PlanView }): ReactElement {
+  const categories = useCategories();
   if (categories.isError) {
     return <LoadFailed error={categories.error} onRetry={() => void categories.refetch()} />;
   }
@@ -98,7 +113,12 @@ export function ReviewPage(): ReactElement {
       />
     );
   } else {
-    content = <Content plan={data} />;
+    content = (
+      <>
+        <SeriesStatus plan={data} />
+        <PlanContent plan={data} />
+      </>
+    );
   }
   return (
     <div className="mx-auto max-w-3xl px-6 py-8">

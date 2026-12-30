@@ -140,7 +140,7 @@ describe("Sort everything again: the checks before a request (criterion 2, AC-45
     let answer = 409;
     const seen = wire({
       plan: () => json({ ...NO_OPEN_PLAN, part: 1, seriesChecked: 250, pauseReason: "budget" }),
-      resort: () => json({}, answer),
+      resort: () => json(answer === 201 ? { requestId: REQUEST_ID, threshold: 80 } : {}, answer),
     });
     await loaded();
     const headings = (): (string | null)[] => screen.getAllByRole("heading").map((heading) => heading.textContent);
