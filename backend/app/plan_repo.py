@@ -56,11 +56,14 @@ _SERIES = text(
 # The plan that ended most recently and is still kept (the purge removes the rest); a discarded one is not shown.
 # For an applied plan the apply removes the items it moved and adds their number to ``moved_count``; items still there
 # are added. A cancelled or replaced plan moved nothing.
+# A plan replaced in the transaction that closed it (nothing to review, or still being built) was never shown to anyone:
+# it must not hide the plan before it, which Move back may still be for.
 _LAST_ENDED = text(
     "SELECT p.id, p.state, p.terminal_at, CASE WHEN p.state = 'applied' THEN p.moved_count + ("
     "SELECT count(*) FROM categories.plan_item i "
     "WHERE i.mailbox_id = p.mailbox_id AND i.plan_id = p.id AND i.state = 'applied') ELSE 0 END AS moved "
     "FROM categories.plan p WHERE p.mailbox_id = :mailbox AND p.state IN ('applied', 'cancelled', 'replaced') "
+    "AND (p.state <> 'replaced' OR p.closed_at IS DISTINCT FROM p.terminal_at) "
     "ORDER BY p.terminal_at DESC NULLS LAST, p.created_at DESC LIMIT 1"
 )
 _APPLY_CONFIG = text("SELECT threshold, delay_minutes FROM categories.apply_config WHERE mailbox_id = :mailbox")
