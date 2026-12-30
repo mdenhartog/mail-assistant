@@ -53,6 +53,7 @@ from app.db.models import (
 from app.db.models import (
     ResortRequest as ResortRequestRow,
 )
+from app.db.pg_plan_times import approved_at, starts_at
 from app.db.pg_series import drop_building, end_series, is_refusal, mark_ended
 from app.usecases.move_back import MoveBackJob
 from app.usecases.plan_tips import TipRow
@@ -128,7 +129,9 @@ async def read_managed_labels(sessions: async_sessionmaker[AsyncSession], mailbo
     )
 
 
-def _record(plan: Plan, items: int, auto_items: int, checked_before: int) -> PlanRecord:
+def _record(
+    plan: Plan, items: int, auto_items: int, checked_before: int, asked_at: datetime | None = None
+) -> PlanRecord:
     return PlanRecord(
         plan.id,
         plan.list_version,
@@ -147,6 +150,7 @@ def _record(plan: Plan, items: int, auto_items: int, checked_before: int) -> Pla
         ModelFailures(plan.fail_mark, plan.fail_count),
         checked_before,
         None if plan.pause_reason is None else PauseReason(plan.pause_reason),
+        None if asked_at is None else asked_at.astimezone(UTC).date(),
     )
 
 
@@ -306,15 +310,20 @@ class PgBuildStore:
             )
             .scalar_subquery()
         )
+        asked_at = (
+            select(ResortRequestRow.at)
+            .where(ResortRequestRow.mailbox_id == Plan.mailbox_id, ResortRequestRow.id == Plan.request_id)
+            .scalar_subquery()
+        )
         statement = (
-            select(Plan, items, auto_items, self._checked_before())
+            select(Plan, items, auto_items, self._checked_before(), asked_at)
             .where(Plan.mailbox_id == self._mailbox, Plan.kind == PlanKind.REVIEW.value)
             .order_by(Plan.created_at.desc(), Plan.part_no.desc(), Plan.id.desc())
             .limit(1)
         )
         async with self._sessions() as session:
             row = (await session.execute(statement)).first()
-        return None if row is None else _record(row[0], row[1], row[2], row[3])
+        return None if row is None else _record(*row)
 
     async def today(self) -> date:
         """The UTC day of the database: the day of the budget and of the parts."""
@@ -436,8 +445,8 @@ class PgBuildStore:
 
         The ``auto`` plan is approved by ``approve_system_plan`` (which re-checks every item against the threshold of
         the plan and counts toward the rolling 24 hours), or replaced when it holds no item: an empty plan is no
-        approval and must not block the next request. For the same reason a part with nothing to review is replaced
-        when more mail waits: nobody could finish it, and the series would stand still.
+        approval and must not block the next request. For the same reason a ``review`` plan without items is replaced:
+        nobody could finish it, and the series or the next request would stand still.
         """
         stopped = stopped_by is not None
         ready = (
@@ -460,7 +469,7 @@ class PgBuildStore:
             auto_id = await self._auto_plan_id(session, plan_id)
             if auto_id is not None:
                 await self._settle_auto_plan(session, auto_id)
-            if stopped and await self._item_count(session, plan_id) == 0:
+            if await self._item_count(session, plan_id) == 0:
                 await session.execute(select(func.categories.replace_plan(self._mailbox, plan_id)))
             return True
 
@@ -658,15 +667,10 @@ class PgApplyStore:
     async def claim(self, plan_id: uuid.UUID, run_id: str) -> bool:
         """``scheduled`` (due; announced when delayed) to ``applying``, or take over an old ``applying`` lease."""
         free = or_(Plan.apply_lease_until.is_(None), Plan.apply_lease_until <= func.now())
-        approved_at = (
-            select(func.max(PlanApproval.at))
-            .where(PlanApproval.mailbox_id == Plan.mailbox_id, PlanApproval.plan_id == Plan.id)
-            .scalar_subquery()
-        )
         # a delayed plan (the apply starts after the approval) waits for its notice: nobody could cancel before it
-        announced = or_(Plan.announced_at.is_not(None), Plan.apply_after <= approved_at)
+        announced = or_(Plan.announced_at.is_not(None), Plan.apply_after <= approved_at())
         takeable = or_(
-            and_(Plan.state == PlanState.SCHEDULED.value, Plan.apply_after <= func.now(), announced),
+            and_(Plan.state == PlanState.SCHEDULED.value, starts_at() <= func.now(), announced),
             and_(Plan.state == PlanState.APPLYING.value, free),
         )
         statement = (

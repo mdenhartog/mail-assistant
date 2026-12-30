@@ -54,7 +54,14 @@ class FakePlanStore:
 
     async def unannounced(self) -> list[ScheduledPlan]:
         return [
-            ScheduledPlan(p, self.counts[p], self.after[p], self.kinds.get(p, PlanKind.REVIEW), self.reviews.get(p, 0))
+            ScheduledPlan(
+                p,
+                self.counts[p],
+                self.after[p],
+                self.after[p] - NOW,  # approved at NOW
+                self.kinds.get(p, PlanKind.REVIEW),
+                self.reviews.get(p, 0),
+            )
             for p, s in self.states.items()
             if s == "scheduled" and p not in self.announced
         ]

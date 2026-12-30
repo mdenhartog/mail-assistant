@@ -158,6 +158,8 @@ async def test_given_a_delayed_plan_that_was_never_announced_when_it_is_due_then
 
     assert await approvals.announce(plan_id, sent)
 
+    assert not await applies.claim(plan_id, "run-a")  # the wait counts from the notice
+    await cat_owner.execute("update categories.plan set announced_at = now() - interval '30 minutes'")
     assert await applies.claim(plan_id, "run-a")
 
 

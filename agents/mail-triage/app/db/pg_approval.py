@@ -17,7 +17,8 @@ from sqlalchemy.orm import aliased
 
 from app.core.resort_plan import PlanKind, PlanState
 from app.core.resort_series import PauseReason
-from app.db.models import ApplyConfig, CategoryMailbox, MoveBackRequest, Plan, PlanApproval, PlanItem
+from app.db.models import ApplyConfig, CategoryMailbox, MoveBackRequest, Plan, PlanItem
+from app.db.pg_plan_times import approved_at, starts_at
 from app.db.pg_series import end_series, is_refusal
 from app.usecases.approval_notice import CancelOutcome, ScheduledPlan
 
@@ -55,11 +56,6 @@ class PgApprovalStore:
 
     async def unannounced(self) -> list[ScheduledPlan]:
         """``scheduled`` plans with a delay (the apply starts after the approval) and no notice yet."""
-        approved_at = (
-            select(func.max(PlanApproval.at))
-            .where(PlanApproval.mailbox_id == Plan.mailbox_id, PlanApproval.plan_id == Plan.id)
-            .scalar_subquery()
-        )
         items = (
             select(func.count())
             .select_from(PlanItem)
@@ -82,20 +78,20 @@ class PgApprovalStore:
             .scalar_subquery()
         )
         statement = (
-            select(Plan.id, items, Plan.apply_after, Plan.kind, waiting)
+            select(Plan.id, items, Plan.apply_after, Plan.apply_after - approved_at(), Plan.kind, waiting)
             .where(
                 Plan.mailbox_id == self._mailbox,
                 Plan.state == PlanState.SCHEDULED.value,
                 Plan.announced_at.is_(None),
-                Plan.apply_after > approved_at,
+                Plan.apply_after > approved_at(),
             )
             .order_by(Plan.created_at)
         )
         async with self._sessions() as session:
             rows = (await session.execute(statement)).all()
         return [
-            ScheduledPlan(plan_id, count, after, PlanKind(kind), waiting_count)
-            for plan_id, count, after, kind, waiting_count in rows
+            ScheduledPlan(plan_id, count, after, delay, PlanKind(kind), waiting_count)
+            for plan_id, count, after, delay, kind, waiting_count in rows
             if after is not None
         ]
 
@@ -119,13 +115,13 @@ class PgApprovalStore:
             return True
 
     async def cancel(self, plan_id: uuid.UUID) -> CancelOutcome:
-        """Cancel a plan that still waits before ``apply_after`` or that is ``applying``; else say why not.
+        """Cancel a plan that still waits for its start (``starts_at``) or that is ``applying``; else say why not.
 
         The user said stop: the series ends in every case, also when it is too late for this part. The plan row is
         locked while it is judged, so a claim or a batch of the apply comes before or after, never in between.
         """
         mine = and_(Plan.mailbox_id == self._mailbox, Plan.id == plan_id)
-        found = select(Plan.state, Plan.apply_after > func.now()).where(mine).with_for_update()
+        found = select(Plan.state, starts_at() > func.now()).where(mine).with_for_update(of=Plan)
         cancel = update(Plan).where(mine).values(state=PlanState.CANCELLED.value, apply_lease_until=None)
         async with self._sessions.begin() as session:
             await end_series(session, self._mailbox, plan_id, PauseReason.ENDED)

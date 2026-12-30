@@ -4,7 +4,7 @@ See ADR-0046 and ADR-0033.
 
 An approval above the threshold makes a ``scheduled`` plan that the agent applies after ``apply_after``. Each run
 sends one notice per such plan (one instance sends it; a failed send is repeated with new nonces). Cancel and Lock
-carry single-use nonces whose target is the plan id. Cancel is decided in the store: before ``apply_after`` nothing
+carry single-use nonces whose target is the plan id. Cancel is decided in the store: before the start nothing
 moves; once the plan is ``applying`` it stops the rest and what moved stays (INT-011); between the two it is refused
 and says so. In every case the series of the plan ends. Lock sets the web lock first and then cancels every
 ``scheduled`` or ``applying`` plan (the apply also stops before its next batch on the lock). Move back asks for the
@@ -29,7 +29,7 @@ from app.usecases.telegram_actions import Refusal
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     from app.adapters.telegram_inbox import Command
     from app.usecases.list_notice import NoticeChat, WebLock
@@ -72,6 +72,7 @@ class ScheduledPlan:
     plan_id: uuid.UUID
     mail_count: int
     apply_after: datetime
+    delay: timedelta  # from the approval to ``apply_after``: the time the user has to cancel
     kind: PlanKind = PlanKind.REVIEW
     waiting_review: int = 0
 
@@ -105,7 +106,7 @@ class ApprovalStore(Protocol):
         ...
 
     async def cancel(self, plan_id: uuid.UUID) -> CancelOutcome:
-        """End the series and cancel the plan: before ``apply_after`` nothing moves, while ``applying`` it stops."""
+        """End the series and cancel the plan: before the start nothing moves, while ``applying`` it stops."""
         ...
 
     async def cancel_open_plans(self) -> int:
@@ -134,6 +135,7 @@ class ApprovalNotice:
     async def run(self, now: datetime) -> None:
         """Send one notice for each scheduled plan not announced yet."""
         for plan in await self._store.unannounced():
+            starts = max(plan.apply_after, now + plan.delay)  # the wait counts from the notice, also from a late one
             cancel = await self._button(approval_text.CANCEL, plan.plan_id, now)
             lock = await self._button(approval_text.LOCK, plan.plan_id, now)
             if plan.kind is PlanKind.AUTO:
@@ -141,7 +143,7 @@ class ApprovalNotice:
                 message = approval_text.system_notice(
                     plan.mail_count,
                     plan.waiting_review,
-                    plan.apply_after,
+                    starts,
                     now=now,
                     cancel_data=cancel.data,
                     back_data=back.data,
@@ -149,7 +151,7 @@ class ApprovalNotice:
                 )
             else:
                 message = approval_text.scheduled_notice(
-                    plan.mail_count, plan.apply_after, now=now, cancel_data=cancel.data, lock_data=lock.data
+                    plan.mail_count, starts, now=now, cancel_data=cancel.data, lock_data=lock.data
                 )
             await self._store.announce(plan.plan_id, partial(self._chat.send, message))
 

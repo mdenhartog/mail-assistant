@@ -91,7 +91,24 @@ class PgSeriesNoticeStore:
         )
 
     async def announce_ended_series(self, send: Callable[[SeriesEnd], Awaitable[None]]) -> int:
-        """Send one message per series that ended and was not told yet; how many were sent."""
+        """Send one message per series that was cut off and was not told yet; how many were sent.
+
+        A series that was done already (its last part closed and left no mail) can still be marked ended, by a Move
+        back for example: that stops nothing, so there is nothing to tell.
+        """
+        last = aliased(Plan)
+        last_part = (
+            select(or_(last.more_mail, last.closed_at.is_(None)))
+            .where(
+                last.mailbox_id == Plan.mailbox_id,
+                or_(last.id == Plan.id, last.request_id == Plan.request_id),
+                last.kind == PlanKind.REVIEW.value,
+            )
+            .order_by(last.part_no.desc())
+            .limit(1)
+            .correlate(Plan)
+            .scalar_subquery()
+        )
         ended = (
             select(Plan.id)
             .where(
@@ -100,6 +117,7 @@ class PgSeriesNoticeStore:
                 Plan.part_no == 1,
                 Plan.series_end_reason.is_not(None),
                 Plan.series_end_announced_at.is_(None),
+                or_(Plan.series_end_reason == PauseReason.EXPIRED.value, last_part),
             )
             .order_by(Plan.created_at)
         )

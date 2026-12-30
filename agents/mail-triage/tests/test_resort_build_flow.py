@@ -24,7 +24,7 @@ async def test_items_exist_only_for_mails_whose_category_would_change_and_nothin
 
     plan = rig.store.plan()
     assert result.status is BuildStatus.READY
-    assert plan.state is PlanState.READY
+    assert plan.state is PlanState.REPLACED  # the one move goes by itself: nothing is left to review
     assert [i.message_id for i in rig.store.items_of(plan)] == [moves]
     item = rig.store.items_of(plan)[0]
     assert (str(item.old_topic_id), str(item.new_topic_id)) == (FINANCE, TRAVEL)

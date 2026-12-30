@@ -209,7 +209,7 @@ async def test_given_the_judge_runs_out_of_budget_halfway_when_it_says_so_then_t
     assert (rig.store.plan().checked, rig.store.plan().pause_reason) == (1, PauseReason.BUDGET)
 
 
-async def test_given_a_lost_position_when_mails_were_checked_then_they_close_as_a_part_and_the_series_waits() -> None:
+async def test_given_a_lost_position_when_mails_were_checked_then_they_close_as_a_part_and_the_series_ends() -> None:
     rig = _rig(5, calls=50, per_run=2)
     await rig.build.run_once()
     rig.mailbox.cursor_lost = True
@@ -218,12 +218,40 @@ async def test_given_a_lost_position_when_mails_were_checked_then_they_close_as_
 
     assert result.status is BuildStatus.READY
     assert (rig.store.plan().checked, rig.store.plan().pause_reason) == (2, PauseReason.CURSOR_LOST)
+    part = rig.store.plan().plan_id
     await rig.build.run_once()
-    assert rig.store.plan().pause_reason is PauseReason.CURSOR_LOST  # stronger than "waiting for this part"
+    await rig.build.run_once()
+    assert rig.store.ended == [(part, PauseReason.ENDED)]  # a new request is possible at once
     _done(rig)
     rig.clock.advance(DAY)
     assert (await rig.build.run_once()).status is BuildStatus.IDLE
-    assert len(rig.store.plans) == 1  # it never starts again from the top
+    assert len(rig.store.plans) == 1  # it never starts again from the top by itself
+
+
+async def test_given_a_lost_position_when_nothing_was_checked_then_the_part_is_dropped_and_the_series_ends() -> None:
+    rig = _rig(5, calls=50)
+    rig.mailbox.cursor_lost = True
+
+    result = await rig.build.run_once()
+
+    assert result.status is BuildStatus.CANCELLED
+    assert rig.store.ended == [(rig.store.plan().plan_id, PauseReason.ENDED)]
+    assert rig.judge.calls == 0
+
+
+@pytest.mark.parametrize(("days", "expired"), [(14, False), (15, True)])
+async def test_given_a_part_that_never_gets_calls_when_the_series_is_older_than_14_days_then_it_expires(
+    days: int, expired: bool
+) -> None:
+    rig = _rig(3, calls=0)
+    await rig.build.run_once()
+    plan = rig.store.plan()
+    rig.clock.advance(DAY * days)
+
+    result = await rig.build.run_once()
+
+    assert (rig.store.ended == [(plan.plan_id, PauseReason.EXPIRED)]) is expired
+    assert result.status is (BuildStatus.CANCELLED if expired else BuildStatus.PAUSED)
 
 
 # Criterion 7

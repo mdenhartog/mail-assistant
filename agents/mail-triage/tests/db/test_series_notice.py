@@ -169,7 +169,7 @@ async def test_given_a_failed_notice_of_sure_items_when_the_apply_time_passes_th
     await series.owner.execute(
         "update categories.plan set apply_after = now() - interval '1 second' where kind = 'auto'"
     )
-    await series.owner.execute("update categories.plan_approval set at = now() - interval '1 hour'")
+    await series.owner.execute("update categories.plan_approval set at = now() - interval '1 minute'")
     applies = PgApplyStore(instances[0], MAILBOX)
 
     assert not await applies.claim(await series.auto_id(), RUN)
@@ -178,7 +178,73 @@ async def test_given_a_failed_notice_of_sure_items_when_the_apply_time_passes_th
     await notice.run(datetime.now(UTC))
 
     assert len(chat.sent) == 1
+    assert "1 mail moves on its own in 1 minute" in chat.sent[0].text
+    assert not await applies.claim(await series.auto_id(), RUN)  # the wait starts with the notice (D7)
+    await series.owner.execute(
+        "update categories.plan set announced_at = now() - interval '1 minute' where kind = 'auto'"
+    )
     assert await applies.claim(await series.auto_id(), RUN)
+
+
+async def test_given_a_notice_that_came_late_when_cancel_is_pressed_in_its_wait_then_nothing_moves(
+    series: Series, instances: tuple[Sessions, Sessions]
+) -> None:
+    await series.closed_part()
+    await series.owner.execute("update categories.plan_approval set at = now() - interval '60 minutes'")
+    await series.owner.execute(
+        "update categories.plan set apply_after = now() - interval '45 minutes' where kind = 'auto'"
+    )
+    chat = RecordingChat()
+    now = datetime.now(UTC)
+    await _approval_notice(instances[0], chat).run(now)
+
+    outcome = await PgApprovalStore(instances[1], MAILBOX).cancel(await series.auto_id())
+
+    assert f"in 15 minutes (at {now + timedelta(minutes=15):%H:%M} UTC)" in chat.sent[0].text
+    assert outcome is CancelOutcome.CANCELLED
+
+
+async def test_given_a_plan_from_before_the_parts_when_the_notice_runs_then_nothing_is_said(
+    series: Series, instances: tuple[Sessions, Sessions]
+) -> None:
+    await series.closed_part()
+    await series.finish()
+    await series.owner.execute("update categories.plan set closed_at = null")
+    chat = RecordingChat()
+
+    await _series_notice(instances[0], chat).run_once()
+
+    assert chat.notes == []
+
+
+async def test_given_a_series_that_was_done_when_the_user_moves_it_back_then_no_message_says_it_ended(
+    series: Series, instances: tuple[Sessions, Sessions]
+) -> None:
+    await _on(series, 0)
+    plan = await series.start()
+    await series.look(plan, "m1")
+    assert await close(series.store, plan.plan_id)
+    await series.store.end_series(plan.plan_id, PauseReason.ENDED)
+    chat = RecordingChat()
+
+    await _series_notice(instances[0], chat).run_once()
+
+    assert chat.notes == []
+
+
+async def test_given_the_last_part_moves_everything_by_itself_when_it_closes_then_no_empty_review_stays_open(
+    series: Series, instances: tuple[Sessions, Sessions]
+) -> None:
+    await _on(series, 0)
+    plan = await series.start()
+    await series.look(plan, "m1")
+    assert await close(series.store, plan.plan_id)
+    chat = RecordingChat()
+
+    await _series_notice(instances[0], chat).run_once()
+
+    assert await series.plans() == [("auto", 1, "scheduled", None), ("review", 1, "replaced", None)]
+    assert "1 mails checked. 1 move on their own" in chat.notes[0]
 
 
 async def test_given_a_failed_part_notice_when_the_next_run_comes_then_it_is_sent_then_also_on_the_next_day(

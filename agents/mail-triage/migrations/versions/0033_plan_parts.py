@@ -24,6 +24,7 @@ Functions (``SECURITY DEFINER``, owned by ``categories_definer``, search path pi
   while its last part left mail and the parts together are under the cap.
 - ``request_resort`` refuses with ``MC409`` while a series is unfinished; ``approve_system_plan`` refuses a part of an
   ended series (SAC-13).
+- ``approve_plan`` does not wait when nothing is approved: nothing moves, so there is nothing to cancel.
 
 ``plan_announced_guard`` refuses ``applying`` for an ``auto`` plan with items that was not announced (T-12), for every
 role. ``notice_day(mailbox_id, day)``: at most one ordinary notice per UTC day; the day is the database's. Rows older
@@ -77,9 +78,10 @@ _CHECKS = (
     ("ck_plan_series_end_time", "(series_end_reason IS NULL) = (series_ended_at IS NULL)"),
 )
 
+# ``closed_at`` stays empty for a plan from before: it is no part that has just closed, so nobody is told about it.
 _BACKFILL = """
 UPDATE categories.plan p
-   SET part_no = n.part_no, closed_at = CASE WHEN p.state = 'building' THEN NULL ELSE p.last_activity_at END
+   SET part_no = n.part_no
   FROM (SELECT mailbox_id, id, CASE WHEN request_id IS NULL THEN 1 ELSE row_number() OVER (
                PARTITION BY mailbox_id, request_id, kind ORDER BY created_at, id) END AS part_no
           FROM categories.plan) n
@@ -215,6 +217,8 @@ _SERIES_OVER = """    IF EXISTS (SELECT 1 FROM categories.plan p
         RAISE EXCEPTION 'the series is over' USING ERRCODE = 'MC409';
     END IF;
 """
+_WAITS = "CASE WHEN v_sum > v_threshold THEN"
+_NOTHING_MOVES = "CASE WHEN v_approved > 0 AND v_sum > v_threshold THEN"
 _PURGE_MARK = "    -- A rejection lives until the list changes again.\n"
 _PURGE_PART = f"""    DELETE FROM categories.notice_day d WHERE d.day < {_TODAY} - 90;
     GET DIAGNOSTICS n = ROW_COUNT;
@@ -223,6 +227,7 @@ _PURGE_PART = f"""    DELETE FROM categories.notice_day d WHERE d.day < {_TODAY}
 _REBUILT = (
     ("categories.request_resort(text, numeric)", _OLD_OPEN, _NEW_OPEN),
     ("categories.approve_system_plan(uuid)", _READY, _SERIES_OVER + _READY),
+    ("categories.approve_plan(text, uuid, integer)", _WAITS, _NOTHING_MOVES),
     ("categories.purge_expired()", _PURGE_MARK, _PURGE_PART + _PURGE_MARK),
 )
 
@@ -271,7 +276,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Put the three functions back as they were and remove what upgrade made."""
+    """Put the rebuilt functions back as they were and remove what upgrade made."""
     for function, old, new in reversed(_REBUILT):
         _rebuild(function, new, old)
     op.drop_table("notice_day", schema=_SCHEMA)
