@@ -6,6 +6,7 @@ packages:
 allowedDeprecatedVersions:
   eslint: "9"
 overrides:
+  js-yaml@>=4.0.0 <4.3.3: ^4.3.3
   minimatch@>=7.0.0 <11.0.7: ^11.0.7
 minimumReleaseAge: 10080
 trustPolicy: no-downgrade
