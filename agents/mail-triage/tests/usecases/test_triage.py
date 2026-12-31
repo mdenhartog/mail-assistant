@@ -12,6 +12,7 @@ from app.adapters.gmail_read import FetchedMail, HistoryExpiredError, LabelRefus
 from app.adapters.judge_anthropic import ModelUnavailable, TrimmedMail
 from app.core.alert_state import AlertState
 from app.core.judgement import Judgement, JudgingList, ListedCategory, NeedsAttention
+from app.core.mail_errors import MailGone
 from app.core.pinned import PinnedSenders
 from app.core.sender_rules import UrgencyVerdict
 from app.usecases.triage import MAX_ATTEMPTS, Claim, MailContent, Outcome, TriagePipeline, decide_outcome
@@ -309,6 +310,19 @@ async def test_given_a_mail_that_keeps_failing_when_run_then_others_continue_and
     assert "bad" in store.abandoned
     assert notifier.notices == ["bad"]  # exactly one notice, however many runs follow
     assert store.history == "200"  # given up on, so the position moves on
+
+
+async def test_given_a_listed_mail_that_was_deleted_when_run_then_it_is_skipped_and_the_position_moves_on() -> None:
+    mailbox, store, notifier = FakeMailbox(["gone", "good"]), FakeStore(), FakeNotifier()
+    mailbox.fetch_errors["gone"] = MailGone()
+
+    summary = await pipeline(mailbox, FakeJudge(judgement()), store, notifier).run_once()
+
+    assert "good" in store.done
+    assert store.failures == {}  # a deleted mail is a fact, not a failure
+    assert notifier.notices == []
+    assert summary.retry_later == 0
+    assert store.history == "200"
 
 
 async def test_given_a_failing_mail_before_the_limit_when_run_then_the_position_is_kept_for_a_retry() -> None:
