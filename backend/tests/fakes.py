@@ -9,13 +9,22 @@ from app.mail.sender import MailError
 from app.main import build_app
 
 
+def start_minute(now: datetime) -> datetime:
+    """Return the minute at which a test clock starts: the current one, or the previous one in its first 10 seconds.
+
+    The clock of the database container can be a little behind. At the start of a minute the database would then still
+    be in the previous one, and refuse the event of a test that moves its clock one minute ahead.
+    """
+    return (now - timedelta(seconds=10)).replace(second=0, microsecond=0)
+
+
 def real_minute() -> datetime:
-    """Return the start of the real current minute.
+    """Return a start for a test clock near the real minute.
 
     The database takes a security event window only within one of its own minute (0013), so tests that record events
     through the real store start their clock here instead of at a fixed date.
     """
-    return datetime.now(UTC).replace(second=0, microsecond=0)
+    return start_minute(datetime.now(UTC))
 
 
 class FakeClock:
