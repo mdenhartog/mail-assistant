@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Final
 from googleapiclient.errors import HttpError
 
 from app.adapters.gmail_read import BACKOFF_SECONDS, HTTP_NOT_FOUND, MAX_ATTEMPTS, GmailReader, retryable
+from app.core.mail_errors import MailGone
 from app.core.managed import Role
 from app.usecases.resort_build import Candidate, CursorLost
 
@@ -201,7 +202,5 @@ class GmailBuild:
         """Headers, text and label ids of one mail; ``None`` when it was deleted after it was listed."""
         try:
             return self._reader.fetch(message_id)
-        except HttpError as error:
-            if error.resp.status == HTTP_NOT_FOUND:
-                return None
-            raise
+        except MailGone:
+            return None

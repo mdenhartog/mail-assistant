@@ -14,6 +14,7 @@ import pytest
 from googleapiclient.errors import HttpError
 
 from app.adapters.gmail_read import GmailReader
+from app.core.mail_errors import MailGone
 from app.core.managed import ManagedLabel, ManagedSet, Role
 from tests.fakes.fake_gmail import FakeGmail
 
@@ -113,12 +114,14 @@ def test_given_a_transient_fault_when_the_real_wrapper_retries_then_it_succeeds_
     assert len(sleeps) == 2
 
 
-def test_given_a_deleted_mail_when_the_real_wrapper_reads_it_then_the_404_surfaces() -> None:
+def test_given_a_deleted_mail_when_the_real_wrapper_reads_it_then_it_is_mail_gone_from_a_404() -> None:
     gmail = FakeGmail()
     mid = gmail.add_mail()
     gmail.delete_mail(mid)
 
-    with pytest.raises(HttpError) as error:
+    with pytest.raises(MailGone) as error:
         reader(gmail).fetch(mid)
 
-    assert error.value.resp.status == 404
+    cause = error.value.__cause__
+    assert isinstance(cause, HttpError)
+    assert cause.resp.status == 404

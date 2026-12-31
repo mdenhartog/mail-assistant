@@ -97,6 +97,30 @@ async def test_given_a_mail_that_was_given_up_on_when_claimed_then_it_is_done(st
     assert await store.claim("m1", "t1") is Claim.DONE
 
 
+async def test_given_a_mail_that_was_never_claimed_when_it_fails_then_the_failures_are_counted(store: PgStore) -> None:
+    """Reading a mail comes before its claim, so the first failure can meet a mail without a row."""
+    for expected in (1, 2):
+        assert await store.record_failure("m1") == expected
+    assert await store.claim("m1", "t1") is Claim.PENDING  # a later try may still succeed
+
+    assert await store.record_failure("m1") == 3
+    await store.abandon("m1")
+
+    assert await store.claim("m1", "t1") is Claim.DONE
+
+
+async def test_given_a_failure_before_the_claim_when_claimed_then_the_thread_is_stored(
+    store: PgStore, engine: AsyncEngine
+) -> None:
+    await store.record_failure("m1")
+
+    await store.claim("m1", "t1")
+
+    async with engine.connect() as connection:
+        thread = await connection.scalar(text("SELECT thread_id FROM mail_item WHERE gmail_message_id = 'm1'"))
+    assert thread == "t1"
+
+
 async def test_given_no_position_when_read_then_none_and_a_saved_position_is_returned(store: PgStore) -> None:
     assert await store.history_id() is None
 

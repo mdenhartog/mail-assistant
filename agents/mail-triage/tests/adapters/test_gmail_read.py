@@ -14,6 +14,7 @@ from googleapiclient.errors import HttpError
 from app.adapters import gmail_auth, gmail_read
 from app.adapters.gmail_read import GmailReader, HistoryExpiredError
 from app.core.authentication import authenticated_from_domain
+from app.core.mail_errors import MailGone
 from app.core.managed import ManagedLabel, ManagedSet, Role
 from category_policy import SenderCategory, SenderEntry, build_matcher
 from category_policy.kinds import Kind
@@ -172,6 +173,20 @@ def test_given_a_history_position_that_expired_when_listing_then_the_caller_is_t
 
     with pytest.raises(HistoryExpiredError):
         reader(Gone()).list_new("1")
+
+
+def test_given_a_deleted_mail_when_fetched_then_it_is_mail_gone(gmail: FakeGmail) -> None:
+    gmail.messages["m1"] = http_error(404)
+
+    with pytest.raises(MailGone):
+        reader(gmail).fetch("m1")
+
+
+def test_given_gmail_refuses_a_mail_when_fetched_then_the_error_is_not_mail_gone(gmail: FakeGmail) -> None:
+    gmail.messages["m1"] = http_error(400)
+
+    with pytest.raises(HttpError):
+        reader(gmail).fetch("m1")
 
 
 def test_given_a_mail_with_attachments_when_fetched_then_only_headers_and_text_are_read(gmail: FakeGmail) -> None:
