@@ -6,9 +6,11 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time
 from typing import TYPE_CHECKING
 
+import httplib2
 import pytest
+from googleapiclient.errors import HttpError
 
-from app.adapters.gmail_read import FetchedMail, HistoryExpiredError, LabelRefused
+from app.adapters.gmail_read import FetchedMail, GmailLabelError, HistoryExpiredError, LabelRefused
 from app.adapters.judge_anthropic import ModelUnavailable, TrimmedMail
 from app.core.alert_state import AlertState
 from app.core.judgement import Judgement, JudgingList, ListedCategory, NeedsAttention
@@ -47,6 +49,12 @@ def fetched(message_id: str, text: str = "hello") -> FetchedMail:
         has_attachment=False,
         headers={},
         labels=frozenset({"INBOX"}),
+    )
+
+
+def gmail_error(status: int, reason: str) -> HttpError:
+    return HttpError(
+        httplib2.Response({"status": status}), b'{"error": {"errors": [{"reason": "%s"}]}}' % reason.encode()
     )
 
 
@@ -323,6 +331,73 @@ async def test_given_a_listed_mail_that_was_deleted_when_run_then_it_is_skipped_
     assert notifier.notices == []
     assert summary.retry_later == 0
     assert store.history == "200"
+
+
+async def test_given_a_mail_to_retry_when_run_again_then_the_settled_mails_are_not_read_again() -> None:
+    mailbox, store = FakeMailbox(["gone", "done", "skipped", "bad"]), FakeStore()
+    mailbox.fetch_errors = {"gone": MailGone(), "bad": ValueError("boom")}
+    mailbox.mails["skipped"] = replace(mailbox.mails["skipped"], labels=frozenset({"SPAM"}))
+    run = pipeline(mailbox, FakeJudge(judgement()), store)
+    await run.run_once()
+    mailbox.calls.clear()
+
+    await run.run_once()
+
+    assert mailbox.calls == ["list_new", "fetch"]  # only the mail that failed
+
+
+async def test_given_the_position_moved_on_when_run_then_the_settled_mails_are_forgotten() -> None:
+    mailbox, store = FakeMailbox(["m1"]), FakeStore()
+    run = pipeline(mailbox, FakeJudge(judgement()), store)
+    await run.run_once()
+    mailbox.calls.clear()
+
+    await run.run_once()
+
+    assert mailbox.calls == ["list_new", "fetch"]  # listed again after the move: the store decides, not the memory
+
+
+@pytest.mark.parametrize(
+    "limited",
+    [
+        gmail_error(429, "tooManyRequests"),
+        gmail_error(403, "rateLimitExceeded"),
+        GmailLabelError(429, "unknown"),
+        GmailLabelError(403, "userRateLimitExceeded"),
+    ],
+)
+async def test_given_gmail_limits_the_rate_when_run_then_the_run_stops_and_no_mail_is_blamed(
+    limited: Exception,
+) -> None:
+    mailbox, store, notifier = FakeMailbox(["m1", "m2", "m3"]), FakeStore(), FakeNotifier()
+    mailbox.fetch_errors["m2"] = limited
+    run = pipeline(mailbox, FakeJudge(judgement()), store, notifier)
+
+    for _ in range(MAX_ATTEMPTS + 1):
+        summary = await run.run_once()
+
+    assert set(store.done) == {"m1"}
+    assert summary.rate_limited
+    assert store.failures == {}
+    assert notifier.notices == []
+    assert store.history == "100"
+
+    mailbox.fetch_errors.clear()
+    await run.run_once()
+
+    assert set(store.done) == {"m1", "m2", "m3"}
+    assert store.history == "200"
+
+
+@pytest.mark.parametrize("refused", [gmail_error(403, "forbidden"), gmail_error(500, "backendError")])
+async def test_given_gmail_refuses_one_mail_when_run_then_it_counts_and_the_others_continue(refused: Exception) -> None:
+    mailbox, store = FakeMailbox(["bad", "good"]), FakeStore()
+    mailbox.fetch_errors["bad"] = refused
+
+    await pipeline(mailbox, FakeJudge(judgement()), store).run_once()
+
+    assert store.failures == {"bad": 1}
+    assert "good" in store.done
 
 
 async def test_given_a_failing_mail_before_the_limit_when_run_then_the_position_is_kept_for_a_retry() -> None:
