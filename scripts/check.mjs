@@ -30,7 +30,7 @@ const posix = (p) => p.split(path.sep).join("/");
 const read = (root, rel) => (existsSync(path.join(root, rel)) ? readFileSync(path.join(root, rel), "utf8") : "");
 
 function git(root, args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true });
   return result.status === 0 ? result.stdout : "";
 }
 
@@ -197,7 +197,7 @@ export function execute(root, s) {
   try {
     if (s.tool === "pnpm") output = String(runPnpm(s.args, { cwd, encoding: "utf8", stdio: "pipe" }) ?? "");
     else {
-      const result = spawnSync(s.tool === "node" ? process.execPath : s.tool, s.args, { cwd, encoding: "utf8", shell: false });
+      const result = spawnSync(s.tool === "node" ? process.execPath : s.tool, s.args, { cwd, encoding: "utf8", shell: false, windowsHide: true });
       output = `${result.stdout ?? ""}${result.stderr ?? ""}${result.error ? String(result.error) : ""}`;
       ok = result.status === 0 && !result.error;
     }
