@@ -48,7 +48,7 @@ export function featureCandidates({ intent, feature }) {
 }
 
 function gitOk(cwd, args) {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
   return r.status === 0 ? r.stdout.trim() : "";
 }
 

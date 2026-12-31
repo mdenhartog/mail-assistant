@@ -25,7 +25,7 @@ const runDir = (root) => path.join(root, ".sdlc", "run");
 const stateFile = (root) => path.join(runDir(root), "integrate.json");
 
 function git(root, args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true });
   return result.status === 0 ? result.stdout.trim() : "";
 }
 
@@ -97,7 +97,7 @@ export function runLoop({ read, write, integrate, pid = process.pid, now = () =>
 function integrateCommit(root, sha) {
   const wt = path.join(runDir(root), "integration");
   if (!existsSync(path.join(wt, ".git"))) git(root, ["worktree", "add", "--detach", wt, sha]);
-  else spawnSync("git", ["checkout", "--detach", "-f", sha], { cwd: wt, encoding: "utf8" });
+  else spawnSync("git", ["checkout", "--detach", "-f", sha], { cwd: wt, encoding: "utf8", windowsHide: true });
   if (existsSync(path.join(root, ".env")) && !existsSync(path.join(wt, ".env"))) copyFileSync(path.join(root, ".env"), path.join(wt, ".env"));
   const log = () => {};
   const install = runSteps(wt, planInstall(wt), { log });

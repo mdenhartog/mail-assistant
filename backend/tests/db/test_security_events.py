@@ -4,7 +4,7 @@ Lives in tests/db because the shared database fixture is there.
 """
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import asyncpg
 import pytest
@@ -14,7 +14,7 @@ from app.auth.digest import username_digest
 from app.auth.request_code_rules import client_hash
 from app.db import Database
 from app.security_events import SecurityEvents
-from tests.fakes import FakeClock
+from tests.fakes import FakeClock, real_minute
 
 KEY = b"k" * 32
 CLIENT = "203.0.113.7"
@@ -27,7 +27,7 @@ SELECT = (
 @pytest.fixture
 def clock() -> FakeClock:
     # 0013: the database takes an event window only near its own minute, so start at the real minute.
-    return FakeClock(datetime.now(UTC).replace(second=0, microsecond=0))
+    return FakeClock(real_minute())
 
 
 @pytest.fixture

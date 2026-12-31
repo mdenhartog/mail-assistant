@@ -1,7 +1,8 @@
-// Tests of scripts/check.mjs (U-mail-triage-23). They only read the planned steps; nothing is started.
+// Tests of scripts/check.mjs (U-mail-triage-23, U-integration-health-09). They read the planned steps and the sources;
+// nothing is started.
 // Run with `node --test scripts/check.test.mjs`; agents/mail-triage/tests/infra/test_check_script.py runs it too.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -35,3 +36,14 @@ for (const [mode, plan] of Object.entries(plans)) {
     }
   });
 }
+
+test("given a background run on Windows when a program is started then it opens no window of its own", () => {
+  // The integration run has no console, so every console program it starts gets a new window unless it is hidden.
+  for (const file of ["check.mjs", "integrate.mjs", "lib/branches.mjs", "lib/run-pnpm.mjs"]) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    const starts = source.split("\n").filter((line) => /\b(spawn|spawnSync|execFileSync)\(/.test(line));
+
+    assert.ok(starts.length > 0, file);
+    for (const line of starts) assert.match(line, /windowsHide: true|, hidden\)/, `${file}: ${line.trim()}`);
+  }
+});
