@@ -107,7 +107,10 @@ class PgStore:
             if await repos.try_claim(session, message_id, thread_id):
                 return Claim.NEW
             item = (await session.execute(select(MailItem).where(MailItem.gmail_message_id == message_id))).scalar_one()
-            return Claim.DONE if item.completed or item.abandoned else Claim.PENDING
+            if item.completed or item.abandoned:
+                return Claim.DONE
+            item.thread_id = thread_id  # empty when an earlier try could not read the mail
+            return Claim.PENDING
 
     async def current_list(self) -> JudgingList:
         """The latest list version of this mailbox with its categories in order (version 0 before the first one)."""
@@ -216,11 +219,15 @@ class PgStore:
             return int((await session.execute(statement)).scalar_one())
 
     async def record_failure(self, message_id: str) -> int:
-        """Count one more failed attempt and return the total."""
+        """Count one more failed attempt and return the total.
+
+        A mail that cannot be read fails before its claim, so the row is made here when there is none. Its thread is not
+        known then; ``claim`` stores it.
+        """
         statement = (
-            update(MailItem)
-            .where(MailItem.gmail_message_id == message_id)
-            .values(failures=MailItem.failures + 1)
+            insert(MailItem)
+            .values(gmail_message_id=message_id, thread_id="", failures=1, created_at=datetime.now(UTC))
+            .on_conflict_do_update(index_elements=["gmail_message_id"], set_={"failures": MailItem.failures + 1})
             .returning(MailItem.failures)
         )
         async with self._sessions.begin() as session:

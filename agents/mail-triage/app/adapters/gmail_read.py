@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from googleapiclient.errors import HttpError
 
-from app.core.mail_errors import LabelWritesHeld
+from app.core.mail_errors import LabelWritesHeld, MailGone
 from app.core.managed import LabelRef, ManagedLabel, ManagedSet, Role
 from app.core.rename_plan import LEGACY_PREFIX
 from category_policy import (
@@ -466,10 +466,14 @@ class GmailReader:
             raise
 
     def fetch(self, message_id: str) -> FetchedMail:
-        """Headers and text of one mail. Attachment content is never requested."""
-        raw = self._run(
-            self._service.users().messages().get(userId=ME, id=message_id, format="full", fields=FIELDS),
-        )
+        """Headers and text of one mail; ``MailGone`` when it was deleted. Attachment content is never requested."""
+        request = self._service.users().messages().get(userId=ME, id=message_id, format="full", fields=FIELDS)
+        try:
+            raw = self._run(request)
+        except HttpError as error:
+            if error.resp.status == HTTP_NOT_FOUND:
+                raise MailGone from error
+            raise
         payload = raw["payload"]
         headers = {
             h["name"].title(): h["value"] for h in payload.get("headers", []) if h["name"].title() in KEPT_HEADERS

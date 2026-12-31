@@ -28,7 +28,7 @@ from app.core.judgement import (
     category_label,
     resolve,
 )
-from app.core.mail_errors import LabelWritesHeld
+from app.core.mail_errors import LabelWritesHeld, MailGone
 from app.core.managed import LabelRef
 from app.core.pinned import PinnedKind, PinnedSenders, pinned_kind
 from app.core.scope import Scope, classify
@@ -521,6 +521,8 @@ class TriagePipeline:
             summary.model_down = True
             summary.retry_later += 1
             return False
+        except MailGone:  # deleted between the listing and the reading: nothing to file, nothing to retry
+            logger.info("mail is gone; skipped id=%s", message_id)
         except LabelWritesHeld:  # no label is made before the plan is done: not a failure, tried again later
             logger.info("label writes held; leaving a mail for the next run")
             summary.held += 1

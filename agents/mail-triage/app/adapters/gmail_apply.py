@@ -53,9 +53,9 @@ class GmailApply:
         """Headers, text and label ids of one mail; ``None`` when it no longer exists."""
         try:
             return self._reader.fetch(message_id)
+        except MailGone:
+            return None
         except HttpError as error:
-            if error.resp.status == HTTP_NOT_FOUND:
-                return None
             raise MailFailed from error
 
     def ensure_label(self, label: ManagedLabel) -> str:
