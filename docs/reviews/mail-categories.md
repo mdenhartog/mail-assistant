@@ -2,8 +2,8 @@
 intent: INT-004
 spec: docs/specs/mail-categories.md
 plan: docs/plans/mail-categories/index.md
-pr: not opened yet (the work is on the branch feat/INT-004/mail-categories/r1; the spec, plan and ADRs are on docs/INT-004-mail-categories-spec)
-release: not released
+pr: https://github.com/mdenhartog/mail-assistant/pull/151
+release: v0.3.0
 ---
 
 # Review record: mail categories (the list, the page "Categories" and "Review moves")

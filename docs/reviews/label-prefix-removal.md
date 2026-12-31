@@ -3,7 +3,7 @@ intent: INT-010
 spec: docs/specs/label-prefix-removal.md
 plan: docs/plans/label-prefix-removal/index.md
 pr: https://github.com/mdenhartog/mail-assistant/pull/201
-release: not released (unit 15, the contract migration, is built last and ships after the rename is done in production)
+release: v0.4.0 (without unit 15, the contract migration, which ships after the rename is done in production)
 ---
 
 # Review record: Gmail labels without the Assistant prefix
