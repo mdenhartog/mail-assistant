@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.5.0](https://github.com/mdenhartog/mail-assistant/compare/v0.4.0...v0.5.0) (2026-12-31)
+
+
+### Features
+
+* **mail-triage:** a daily budget of 500 calls and a plan in parts (INT-011) ([#207](https://github.com/mdenhartog/mail-assistant/issues/207)) ([338b851](https://github.com/mdenhartog/mail-assistant/commit/338b851c33bf0ffbdbe4cd605bed9a67c1524a5e))
+
+
+### Bug Fixes
+
+* **deps:** keep the nightly ci and the integration run reliable ([#211](https://github.com/mdenhartog/mail-assistant/issues/211)) ([2c68d64](https://github.com/mdenhartog/mail-assistant/commit/2c68d64146d511832e923a48dcfff77c56e58101))
+* **deps:** make the nightly ci green (audit, base image, test databases) ([#204](https://github.com/mdenhartog/mail-assistant/issues/204)) ([c04bab4](https://github.com/mdenhartog/mail-assistant/commit/c04bab4f9fadf6ea5206f29bd89be19a726bd2da))
+* **mail-triage:** finish a backlog under the rate limit of gmail ([658b3bb](https://github.com/mdenhartog/mail-assistant/commit/658b3bb94bef749c1d4d1ded2116c4a2402c6726))
+* **mail-triage:** finish a backlog under the rate limit of gmail ([#209](https://github.com/mdenhartog/mail-assistant/issues/209)) ([658b3bb](https://github.com/mdenhartog/mail-assistant/commit/658b3bb94bef749c1d4d1ded2116c4a2402c6726))
+* **mail-triage:** keep filing new mail when one mail cannot be read ([#208](https://github.com/mdenhartog/mail-assistant/issues/208)) ([d607715](https://github.com/mdenhartog/mail-assistant/commit/d607715ef9563a9c13325f402402b0f1a6a901be))
+* **mail-triage:** start the local agent again after a failure ([#210](https://github.com/mdenhartog/mail-assistant/issues/210)) ([f54a399](https://github.com/mdenhartog/mail-assistant/commit/f54a399526fa5e2d7716e5f7809ba7015fc1a2e2))
+
 ## [0.4.0](https://github.com/mdenhartog/mail-assistant/compare/v0.3.0...v0.4.0) (2026-12-30)
 
 
