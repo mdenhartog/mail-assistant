@@ -46,7 +46,7 @@ service of the same profile that only `node scripts/local-stack.mjs consent` sta
      "Trust this CA to identify websites".
 3. `node scripts/local-stack.mjs up` does, in order: start `db` and `mail`; if the database volume exists, a backup
    (a failing backup stops everything); the migration (`run --rm --build mail-triage-migrate`); then
-   `up -d --build --wait --no-deps` for `mail-triage`, `api`, `web` and `edge`.
+   `up -d --build --wait --no-deps` for `mail-triage`, `api`, `web` and `edge`, for at most 5 minutes.
 4. Open <https://mail-assistant.localhost:8443>. The code mail appears in <http://127.0.0.1:8025>.
 
 Other commands: `consent` (below), `status` (containers and when the certificates end), `logs [service] [--follow]`, `backup`, `down`.
@@ -74,6 +74,13 @@ cases do the consent once:
 
 With a new encryption key nothing else needs to happen: the old token is lost, the consent makes a new one with the new key.
 If you change the key again later, repeat the consent.
+
+## When the agent stops
+
+Docker starts the agent again after a failure, with a growing pause of at most a minute (ADR-0064). A start that fails because
+a host name cannot be resolved for a moment (`Temporary failure in name resolution`) therefore needs no action. A lasting
+problem (no Gmail token, a wrong setting) shows as `Restarting` in `status`; `logs mail-triage` names the cause and the exit
+code. `up` then stops waiting after 5 minutes, while the agent keeps trying. `down` stops it for good.
 
 ## Known first-start problems
 

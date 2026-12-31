@@ -1,4 +1,4 @@
-"""U-mail-triage-23: scripts/check.mjs starts the Python tools as modules (its node tests, run here so that CI runs them)."""
+"""U-mail-triage-23: scripts/check.mjs starts the Python tools as modules (runs its node tests, so CI does too)."""
 
 from __future__ import annotations
 

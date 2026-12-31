@@ -66,6 +66,9 @@ services:
   mail-triage:
     <<: *agent-service
     profiles: ["components", "dev", "local"]
+    # A start that fails (docker cannot resolve a host name for a moment) is tried again, with a growing pause of at most
+    # a minute (ADR-0064). No maximum: docker counts the restarts over the whole life of the container.
+    restart: on-failure
     # The loop touches /tmp/heartbeat after every mail cycle; unhealthy when it is older than three minutes.
     healthcheck:
       test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/tmp/heartbeat')<180 else 1)"]

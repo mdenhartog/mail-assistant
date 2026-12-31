@@ -61,3 +61,4 @@ One line per item: `id · title · area · tags · path`. Valid items only; supe
 - ADR-0061 · One-time label rename plan and its agent-api seam · area:architecture · tags:label-prefix-removal,mail-triage,api,postgresql · decisions/ADR-0061-one-time-label-rename-plan.md
 - ADR-0062 · Stored daily model budget of 500 calls with a paced share for the plan (supersedes ADR-0021 counter) · area:architecture · tags:daily-budget-partial-plan,budget,postgresql · decisions/ADR-0062-stored-model-budget-with-paced-plan-share.md
 - ADR-0063 · Resort plan as a series of parts with a watermark cursor and a bounded notice · area:architecture · tags:daily-budget-partial-plan,plan,api,security · decisions/ADR-0063-plan-series-in-parts.md
+- ADR-0064 · The local agent container starts again after a failure · area:infrastructure · tags:mail-triage,compose,docker · decisions/ADR-0064-agent-restarts-on-failure.md

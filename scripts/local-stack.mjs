@@ -55,6 +55,8 @@ const RUNTIME_PASSWORD = "MAIL_TRIAGE_RUNTIME_PASSWORD";
 const CONSENT_NAMES = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "MAIL_TRIAGE_TOKEN_ENCRYPTION_KEY"];
 const ROLE_BYPASS_NAMES = ["MAIL_TRIAGE_DATABASE_URL", "MAIL_TRIAGE_DATABASE_OWNER_URL"];
 const SERVICES = ["db", "mail", "mail-triage-migrate", "mail-triage", "api", "web", "edge"];
+/** How long `up` waits for the stack to be healthy: the agent keeps trying after a failure, so the wait needs an end. */
+const WAIT_SECONDS = "300";
 const MIN_COMPOSE = [2, 24, 0]; // repeated --env-file flags
 const ENV_FILES = [".env", "deploy/local/stack.env", "deploy/local/secrets.env"];
 const SECRETS = "deploy/local/secrets.env";
@@ -264,7 +266,7 @@ export async function main(argv, deps = {}) {
       }
       // A one-shot service cannot be part of `up --wait` (an exited container counts as failed): run it by itself.
       if (compose("run", "--rm", "--build", "mail-triage-migrate").status !== 0) return fail("The migration failed; the rest was not started.");
-      if (compose("up", "-d", "--build", "--wait", "--no-deps", ...recreate, "mail-triage", "api", "web", "edge").status !== 0) return fail("The stack did not become healthy: node scripts/local-stack.mjs logs");
+      if (compose("up", "-d", "--build", "--wait", "--wait-timeout", WAIT_SECONDS, "--no-deps", ...recreate, "mail-triage", "api", "web", "edge").status !== 0) return fail("The stack did not become healthy. The agent keeps trying by itself; read why: node scripts/local-stack.mjs logs mail-triage");
       say("The stack is up: https://mail-assistant.localhost:8443 (sign-in codes: http://127.0.0.1:8025).");
       return 0;
     }

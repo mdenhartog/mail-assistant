@@ -325,7 +325,7 @@ def test_given_the_docs_when_read_then_they_explain_the_consent_step_the_redirec
 # -- U-mail-triage-22: the agent starts again after a failure ---------------------------------------------------------
 
 
-def test_given_the_agent_service_when_parsed_then_it_starts_again_after_a_failure_and_the_one_shot_jobs_do_not() -> None:
+def test_given_the_agent_service_when_parsed_then_only_the_agent_starts_again_after_a_failure() -> None:
     services = all_services()
 
     assert services["mail-triage"]["restart"] == "on-failure"  # no maximum: docker counts over the whole container life
