@@ -167,7 +167,7 @@ test("criterion 5: up with an existing database volume starts the database, back
     "up -d --wait db mail",
     "exec -T db pg_dump -U app app",
     "run --rm --build mail-triage-migrate",
-    "up -d --build --wait --no-deps mail-triage api web edge",
+    "up -d --build --wait --wait-timeout 300 --no-deps mail-triage api web edge",
   ]);
   const dump = answer.calls.find((call) => call.args.includes("pg_dump"));
   assert.equal(dump.options.outFile, join(root, "deploy", "local", "backups", "20261114T101530Z.sql"));
@@ -215,7 +215,7 @@ test("up --recreate recreates the containers so that renewed certificates are re
   const ups = composeCalls(answer.calls).map(sub).filter((line) => line.startsWith("up "));
   assert.deepEqual(ups, [
     "up -d --wait --force-recreate db mail",
-    "up -d --build --wait --no-deps --force-recreate mail-triage api web edge",
+    "up -d --build --wait --wait-timeout 300 --no-deps --force-recreate mail-triage api web edge",
   ]);
   rmSync(root, { recursive: true, force: true });
 });

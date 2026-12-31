@@ -33,6 +33,8 @@ Overview of the plan: what is built, in which order and what can run in parallel
 | [U-mail-triage-19](U-mail-triage-19.md) | End-to-end check (manual, with a test account) | e2e | U-10, U-13, U-14, U-15, U-16, U-17, U-18 | no | 1 |
 | [U-mail-triage-20](U-mail-triage-20.md) | A mail that cannot be read does not block the rest (SIG-001) | backend (adapter, store, use case) | U-10 | no | 1 |
 | [U-mail-triage-21](U-mail-triage-21.md) | A backlog under the rate limit of Gmail comes to an end (SIG-001) | backend (adapter, use case) | U-20 | no | 1 |
+| [U-mail-triage-22](U-mail-triage-22.md) | The agent starts again after a failure (ADR-0064) | infra | U-18 | yes | 1 |
+| [U-mail-triage-23](U-mail-triage-23.md) | The check script starts Python tools as modules | tooling | - | yes | 1 |
 
 ## Build order
 

@@ -61,6 +61,8 @@ function nearest(root, file, marker, { allowRoot = false } = {}) {
 }
 const relTo = (dir, file) => (dir === "." ? file : file.slice(dir.length + 1));
 const step = (name, tool, args, cwd = ".") => ({ name, tool, args, cwd });
+/** `uv run` arguments that start a tool as a Python module: Windows can block the unsigned launchers in .venv/Scripts. */
+const asModule = (tool, ...args) => ["run", "python", "-m", tool, ...args];
 
 function pythonSteps(root, dir, files, full, staticOnly) {
   const text = read(root, `${dir}/pyproject.toml`);
@@ -72,11 +74,11 @@ function pythonSteps(root, dir, files, full, staticOnly) {
     steps.push(step(`ruff check (${dir})`, "uv", ["run", "ruff", "check", ...rel], dir));
     steps.push(step(`ruff format (${dir})`, "uv", ["run", "ruff", "format", "--check", ...rel], dir));
   }
-  if (has("pyright") && rel.length) steps.push(step(`pyright (${dir})`, "uv", ["run", "pyright", ...rel], dir));
-  if (has("bandit") && app.length) steps.push(step(`bandit (${dir})`, "uv", ["run", "bandit", "-q", "-c", "pyproject.toml", ...app], dir));
+  if (has("pyright") && rel.length) steps.push(step(`pyright (${dir})`, "uv", asModule("pyright", ...rel), dir));
+  if (has("bandit") && app.length) steps.push(step(`bandit (${dir})`, "uv", asModule("bandit", "-q", "-c", "pyproject.toml", ...app), dir));
   if (!staticOnly && has("pytest")) {
     const select = has("pytest-testmon") && !full;
-    steps.push(step(`pytest ${select ? "affected tests" : "all tests"} (${dir})`, "uv", ["run", "pytest", "-q", ...(has("pytest-cov") ? ["--no-cov"] : []), ...(select ? ["--testmon"] : [])], dir));
+    steps.push(step(`pytest ${select ? "affected tests" : "all tests"} (${dir})`, "uv", asModule("pytest", "-q", ...(has("pytest-cov") ? ["--no-cov"] : []), ...(select ? ["--testmon"] : [])), dir));
   }
   return steps;
 }
@@ -173,9 +175,9 @@ export function planFull(root) {
     const text = read(root, `${dir}/pyproject.toml`);
     const has = (tool) => new RegExp(tool, "i").test(text);
     if (has("ruff")) steps.push(step(`ruff check (${dir})`, "uv", ["run", "ruff", "check", "."], dir), step(`ruff format (${dir})`, "uv", ["run", "ruff", "format", "--check", "."], dir));
-    if (has("pyright")) steps.push(step(`pyright (${dir})`, "uv", ["run", "pyright"], dir));
-    if (has("bandit") && existsSync(path.join(root, dir, "app"))) steps.push(step(`bandit (${dir})`, "uv", ["run", "bandit", "-q", "-c", "pyproject.toml", "-r", "app"], dir));
-    if (has("pytest")) steps.push(step(`pytest with coverage (${dir})`, "uv", ["run", "pytest", "-q"], dir));
+    if (has("pyright")) steps.push(step(`pyright (${dir})`, "uv", asModule("pyright"), dir));
+    if (has("bandit") && existsSync(path.join(root, dir, "app"))) steps.push(step(`bandit (${dir})`, "uv", asModule("bandit", "-q", "-c", "pyproject.toml", "-r", "app"), dir));
+    if (has("pytest")) steps.push(step(`pytest with coverage (${dir})`, "uv", asModule("pytest", "-q"), dir));
   }
   if (existsSync(path.join(root, "pnpm-workspace.yaml"))) {
     for (const script of ["typecheck", "lint", "test"]) steps.push(step(`pnpm ${script}`, "pnpm", ["-r", "--if-present", script]));
