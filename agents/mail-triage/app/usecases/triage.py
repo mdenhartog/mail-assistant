@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
-from app.adapters.gmail_read import HistoryExpiredError, LabelRefused
+from app.adapters.gmail_read import HistoryExpiredError, LabelRefused, rate_limited
 from app.adapters.judge_anthropic import ModelUnavailable, trim_mail
 from app.core.alert_decision import AlertCause, decide_alert
 from app.core.alert_state import AlertState, initial_state
@@ -223,6 +223,7 @@ class RunSummary:
     given_up: int = 0
     held: int = 0  # left alone because the rename plan is not done and its label has no stored id (R4)
     model_down: bool = False
+    rate_limited: bool = False
     listing_failed: bool = False
 
 
@@ -484,6 +485,9 @@ class TriagePipeline:
         self._notifier = notifier
         self._now = now
         self._policy = policy
+        # Mails that need nothing more, while the position waits for another one. They are listed again at every run;
+        # reading them all again would use up Gmail's rate limit, and then no run ever gets to the end.
+        self._settled: set[str] = set()
 
     async def run_once(self) -> RunSummary:
         """Process every new mail once; move the position forward only when nothing is left to retry."""
@@ -494,10 +498,11 @@ class TriagePipeline:
             return summary
         ids, new_position = listed
         for message_id in ids:
-            if not await self._process(message_id, summary):
+            if message_id not in self._settled and not await self._process(message_id, summary):
                 return summary
         if summary.retry_later == 0:
             await self._store.save_history_id(new_position)
+            self._settled.clear()
         return summary
 
     async def _list(self, position: str | None, summary: RunSummary) -> tuple[list[str], str] | None:
@@ -513,9 +518,10 @@ class TriagePipeline:
             return None
 
     async def _process(self, message_id: str, summary: RunSummary) -> bool:
-        """Handle one mail. ``False`` means the model is down and the run should stop."""
+        """Handle one mail. ``False`` means the model is down or Gmail limits the rate, and the run should stop."""
         try:
             await self._triage(message_id, summary)
+            self._settled.add(message_id)
         except ModelUnavailable:
             logger.warning("model unavailable; leaving the remaining mail for the next run")
             summary.model_down = True
@@ -523,11 +529,17 @@ class TriagePipeline:
             return False
         except MailGone:  # deleted between the listing and the reading: nothing to file, nothing to retry
             logger.info("mail is gone; skipped id=%s", message_id)
+            self._settled.add(message_id)
         except LabelWritesHeld:  # no label is made before the plan is done: not a failure, tried again later
             logger.info("label writes held; leaving a mail for the next run")
             summary.held += 1
             summary.retry_later += 1
         except Exception as error:
+            if rate_limited(error):  # the next mail would meet it too, and it is not the fault of this one
+                logger.warning("gmail limits the rate; leaving the remaining mail for the next run")
+                summary.rate_limited = True
+                summary.retry_later += 1
+                return False
             logger.warning("processing failed id=%s kind=%s", message_id, type(error).__name__)
             await self._fail(message_id, summary)
         return True
@@ -537,6 +549,7 @@ class TriagePipeline:
         if attempts < MAX_ATTEMPTS:
             summary.retry_later += 1
             return
+        self._settled.add(message_id)
         if attempts == MAX_ATTEMPTS:  # the one notice
             await self._store.abandon(message_id)
             await self._notifier.notify_failure(message_id)

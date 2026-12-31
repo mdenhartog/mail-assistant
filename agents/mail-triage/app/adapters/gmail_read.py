@@ -165,18 +165,24 @@ def _text_of(parts: list[dict[str, Any]]) -> str:
     return ""
 
 
-def retryable(error: HttpError) -> bool:
-    """Whether Gmail asked us to slow down or failed on its side, so the call may be repeated."""
-    status = error.resp.status
-    if status == HTTP_RATE_LIMITED or status >= HTTP_SERVER_ERROR:
-        return True
-    if status != HTTP_FORBIDDEN:
+def rate_limited(error: Exception) -> bool:
+    """Whether Gmail asked us to slow down: a fact about the mailbox, never about one mail."""
+    if isinstance(error, GmailLabelError):
+        return error.status == HTTP_RATE_LIMITED or (error.status == HTTP_FORBIDDEN and error.reason in RATE_REASONS)
+    if not isinstance(error, HttpError):
         return False
+    if error.resp.status != HTTP_FORBIDDEN:
+        return bool(error.resp.status == HTTP_RATE_LIMITED)
     try:
         reasons = {item.get("reason") for item in json.loads(error.content)["error"]["errors"]}
     except (ValueError, KeyError, TypeError):
         return False
     return bool(reasons & RATE_REASONS)
+
+
+def retryable(error: HttpError) -> bool:
+    """Whether Gmail asked us to slow down or failed on its side, so the call may be repeated."""
+    return rate_limited(error) or error.resp.status >= HTTP_SERVER_ERROR
 
 
 def error_reason(error: HttpError) -> str:

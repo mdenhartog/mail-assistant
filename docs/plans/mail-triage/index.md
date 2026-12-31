@@ -32,6 +32,7 @@ Overview of the plan: what is built, in which order and what can run in parallel
 | [U-mail-triage-18](U-mail-triage-18.md) | Container and deployment | infra | U-01 | yes | 1 |
 | [U-mail-triage-19](U-mail-triage-19.md) | End-to-end check (manual, with a test account) | e2e | U-10, U-13, U-14, U-15, U-16, U-17, U-18 | no | 1 |
 | [U-mail-triage-20](U-mail-triage-20.md) | A mail that cannot be read does not block the rest (SIG-001) | backend (adapter, store, use case) | U-10 | no | 1 |
+| [U-mail-triage-21](U-mail-triage-21.md) | A backlog under the rate limit of Gmail comes to an end (SIG-001) | backend (adapter, use case) | U-20 | no | 1 |
 
 ## Build order
 
@@ -88,7 +89,7 @@ Parallel groups: (U-02, U-03, U-04, U-05, U-06, U-07, U-08, U-09, U-11, U-17, U-
 | AC-23 | U-05, U-08, U-12 |
 | AC-25 | U-07 |
 | AC-26 | U-08, U-10, U-13 |
-| AC-27 | U-10, U-20 |
+| AC-27 | U-10, U-20, U-21 |
 | AC-28 | U-05, U-06 |
 | AC-29 | U-05, U-06, U-14 |
 | AC-30 | U-18 |

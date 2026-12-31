@@ -7,7 +7,7 @@ intent: INT-001
 date: 2026-12-31
 kind: bug
 status: pr-open
-attempts: 1
+attempts: 2
 first_seen: 2026-12-30
 occurrences: 344
 ---
@@ -20,7 +20,7 @@ The agent log repeated `processing failed ... kind=HttpError` and `step pipeline
 
 The pipeline reads a mail before it claims it. `record_failure` only updated an existing row, so for a mail that could not be read it raised `NoResultFound`. That ended the run, the Gmail position stayed where it was, and the next run met the same mail first. The use-case tests did not show it because their fake store counts failures without a row.
 
-The HTTP status was not logged. A mail that was deleted after it was listed (404) is the likely trigger, not a confirmed one.
+The first fix confirmed the trigger: the mail was deleted after it was listed (404).
 
 ## Impact
 
@@ -29,3 +29,7 @@ No new mail was filed and no alert was sent. No mail was lost: it stays in the i
 ## Decision
 
 Bug within the contract (AC-27). The owner asked for the fix, the merge and the update of the local stack on 2026-12-31. Fixed test-first in [U-mail-triage-20](../plans/mail-triage/U-mail-triage-20.md).
+
+## After the first fix
+
+The first fix (#208) ran on the local stack on 2026-12-31. The mails behind the blocker were filed, but the position did not move for 25 minutes. Every run read the whole list again, met Gmail's rate limit, and failed on a few other mails. Those failures counted, so healthy mails were on their way to being given up on. The agent was paused before that happened. Fixed test-first in [U-mail-triage-21](../plans/mail-triage/U-mail-triage-21.md).
